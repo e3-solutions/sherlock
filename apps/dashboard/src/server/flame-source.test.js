@@ -25,6 +25,8 @@ import {
   PREVIOUS_NORMALIZER_VERSIONS,
   CORRECTED_CODEX_NORMALIZER_VERSION,
   PEOPLE_SQL,
+  BOARD_PEOPLE_SQL,
+  boardWindowStart,
   PREFERRED_DASHBOARD_EMAIL_DOMAIN,
   PROJECTION_FLAME_COUNTS_SQL,
   PROJECTION_FLAME_SQL,
@@ -525,6 +527,43 @@ describe("Sherlock Flame payload", () => {
     expect(PROJECTION_WORK_DETAIL_SQL).toContain(
       "evidence_person.github_id is distinct from 'sherlock-smoke'",
     );
+  });
+
+  it("hides people who left before the board window starts, only on the board", () => {
+    expect(BOARD_PEOPLE_SQL).toContain("(pe.left_at is null or pe.left_at > $4::timestamptz)");
+    expect(PEOPLE_SQL).not.toContain("left_at");
+    for (const query of [FLAME_SQL, PROJECTION_FLAME_SQL]) {
+      expect(query).toContain("(pe.left_at is null or pe.left_at > p.start_at)");
+    }
+    // Detail reads for a person stay available for windows they appear in.
+    for (const query of [INTERVAL_WORK_SQL, WORK_DETAIL_SQL, PROJECTION_WORK_DETAIL_SQL]) {
+      expect(query).not.toContain("left_at");
+    }
+    expect(boardWindowStart(READ)).toEqual(START);
+  });
+
+  it("drops people who left from the freshness receipt with the same window rule", () => {
+    const row = {
+      read_at: READ,
+      raw_watermark: null,
+      canonical_watermark: null,
+      oldest_pending_normalize: null,
+      pending_normalize_count: 0,
+      latest_canonical_activity: null,
+    };
+    const payload = buildFreshnessPayload([
+      { ...row, person_id: "ada", left_at: null },
+      { ...row, person_id: "left-at-window-start", left_at: START },
+      { ...row, person_id: "left-before", left_at: new Date("2026-08-01T00:00:00.000Z") },
+      { ...row, person_id: "left-inside-window", left_at: new Date("2026-08-16T12:00:00.001Z") },
+    ], 500);
+    expect(payload.people.map((person) => person.id)).toEqual(["ada", "left-inside-window"]);
+
+    const everyoneLeft = buildFreshnessPayload([
+      { ...row, person_id: "left-before", left_at: START },
+    ], 500);
+    expect(everyoneLeft.people).toEqual([]);
+    expect(FRESHNESS_SQL).toContain("pe.left_at");
   });
 
   it("requires one approved dashboard email domain", () => {

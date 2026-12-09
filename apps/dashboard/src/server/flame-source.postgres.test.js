@@ -18,6 +18,7 @@ import {
   LEGACY_CODEX_NORMALIZER_VERSION,
   NORMALIZER_VERSION,
   PROJECTION_FLAME_SQL,
+  PROJECTION_FLAME_COUNTS_SQL,
   PROJECTION_INTERVAL_PROMPTS_SQL,
   PROJECTION_INTERVAL_WORK_SQL,
 } from "./flame-source.js";
@@ -314,6 +315,90 @@ describePostgres("Sherlock Flame PostgreSQL integration", () => {
       if (error !== rollback) throw error;
     } finally {
       await sql.end({ timeout: 5 });
+    }
+  }, 30_000);
+
+  it("hides people who left from windows that start at or after they left", async () => {
+    const workspaceId = crypto.randomUUID();
+    const sql = postgres(DATABASE_URL, { max: 1, prepare: false });
+    const dayStart = new Date(FIXED_NOW.getTime() - 24 * 60 * 60 * 1000);
+    const people = {
+      stays: [crypto.randomUUID(), "A Stays", null],
+      leftLongAgo: [crypto.randomUUID(), "B Left long ago", "2026-01-01T00:00:00.000Z"],
+      leavesLater: [crypto.randomUUID(), "C Leaves later", "2099-01-01T00:00:00.000Z"],
+      leftAtWindowStart: [crypto.randomUUID(), "D Left at window start", dayStart.toISOString()],
+      leftInsideWindow: [
+        crypto.randomUUID(), "E Left inside window",
+        new Date(dayStart.getTime() + 1).toISOString(),
+      ],
+    };
+    const ids = (...keys) => keys.map((key) => people[key][0]);
+    let source;
+
+    try {
+      await sql.unsafe(
+        `insert into telemetry.workspaces (id, slug, name)
+         values ($1, $2, 'Left people fixture')`,
+        [workspaceId, `left-people-${workspaceId}`],
+      );
+      for (const [id, name, leftAt] of Object.values(people)) {
+        await sql.unsafe(
+          `insert into telemetry.people (
+             id, workspace_id, identity_key, display_name, email, left_at
+           ) values ($1, $2, $3, $4, $5, $6::timestamptz)`,
+          [id, workspaceId, `left-${id}`, name, `left-${id}@e3group.ai`, leftAt],
+        );
+      }
+
+      source = new DirectFlameSource({
+        databaseUrl: DATABASE_URL,
+        workspaceId,
+        expectedEmailDomain: "e3group.ai",
+        projectionEnabled: false,
+      });
+      const day = await source.fetchDay({ now: FIXED_NOW });
+      expect(day.people.map(({ id }) => id)).toEqual(
+        ids("stays", "leavesLater", "leftInsideWindow"),
+      );
+
+      for (const query of [PROJECTION_FLAME_SQL, PROJECTION_FLAME_COUNTS_SQL]) {
+        const rows = await source.transaction((tx) => tx.unsafe(query, [
+          workspaceId, day.start, FIXED_NOW.toISOString(),
+          FRAME_VERSION, FIXED_NOW.toISOString(), "e3group.ai",
+        ]));
+        expect([...new Set(rows.map((row) => row.person_id))]).toEqual(
+          ids("stays", "leavesLater", "leftInsideWindow"),
+        );
+      }
+
+      // An older window still shows everyone, including people who left since.
+      const older = await source.fetchDay({ now: new Date("2025-12-31T12:00:00.000Z") });
+      expect(older.people.map(({ id }) => id)).toEqual(
+        ids("stays", "leftLongAgo", "leavesLater", "leftAtWindowStart", "leftInsideWindow"),
+      );
+
+      // The live receipt applies the same rule to its own (current) window, so
+      // it matches the current timeline roster exactly.
+      const freshness = await source.fetchFreshness();
+      const current = await source.fetchDay();
+      expect(freshness.people.map(({ id }) => id).sort()).toEqual(
+        ids("stays", "leavesLater").sort(),
+      );
+      expect(current.people.map(({ id }) => id)).toEqual(ids("stays", "leavesLater"));
+
+      // Their rows are kept.
+      const [{ kept }] = await sql.unsafe(
+        "select count(*)::integer kept from telemetry.people where workspace_id = $1",
+        [workspaceId],
+      );
+      expect(kept).toBe(5);
+    } finally {
+      if (source) await source.close();
+      try {
+        await cleanup(sql, workspaceId);
+      } finally {
+        await sql.end({ timeout: 5 });
+      }
     }
   }, 30_000);
 
