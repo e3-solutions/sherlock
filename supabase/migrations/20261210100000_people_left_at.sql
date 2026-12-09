@@ -23,7 +23,7 @@ comment on column telemetry.people.left_at is
 -- Priyal Taneja and Christian Angelo Velarde left E3. Match id and email so a
 -- wrong id changes nothing. Other databases (local, CI) have no such rows.
 update telemetry.people
-   set left_at = '2026-12-09T00:00:00Z'
+   set left_at = '2026-12-08T00:00:00Z'
  where left_at is null
    and (id, email) in (
      ('faae4fd6-3d0e-4b0a-b655-87794f0007f2'::uuid, 'priyal@e3group.ai'),
