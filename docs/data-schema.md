@@ -88,7 +88,7 @@ database columns.
 | Table | Responsibility | Writer behavior |
 | --- | --- | --- |
 | `telemetry.workspaces` | Team and tenant boundary | Provisioned administratively |
-| `telemetry.people` | Stable human attribution inside a workspace | Server resolves normalized email and refreshes declared profile fields |
+| `telemetry.people` | Stable human attribution inside a workspace; `left_at` marks someone who left (the board stops listing them, nothing is deleted) | Server resolves normalized email and refreshes declared profile fields; `left_at` is set only through migrations |
 | `telemetry.sessions` | Current cache for one provider-native execution stream | Normalizer may insert and update |
 | `telemetry.ingest_batches` | Receipt for one committed source byte range and Storage object | Ingest may insert only |
 | `telemetry.native_records` | Exact locator and parse status for each native record | Ingest may insert only |

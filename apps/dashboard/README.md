@@ -23,6 +23,11 @@ objects.
 - `telemetry.people` is the roster, so real people with zero activity remain
   visible. The stable synthetic identity `github_id = 'sherlock-smoke'` is
   excluded; display names are never used as the filter.
+- A person who has left has `telemetry.people.left_at` set. The board (timeline
+  roster and freshness receipt) omits them from any 24-hour window that starts
+  at or after `left_at`; earlier windows still show them. Their rows and
+  sessions are kept, and MCP search, query and provider-usage reads do not
+  filter on `left_at`. Set it through a migration.
 - Canonically selected `sherlock.codex-rollout.v2` and
   `sherlock.claude-code-transcript.v1` event presence is grouped into 144
   ten-minute UTC buckets. Canonical winner selection remains scoped by

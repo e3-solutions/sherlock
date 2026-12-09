@@ -3,7 +3,7 @@ begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = extensions, public, pg_catalog;
 
-select plan(153);
+select plan(156);
 
 select has_schema('telemetry', 'telemetry schema exists');
 select has_schema('analytics', 'analytics schema exists');
@@ -171,6 +171,16 @@ select has_column(
   'projection receipts preserve the consumed session-cache revision'
 );
 select has_column('telemetry', 'people', 'github_id', 'people records GitHub identity');
+select has_column('telemetry', 'people', 'left_at', 'people record when someone left');
+select ok(
+  has_column_privilege('sherlock_reader', 'telemetry.people', 'left_at', 'select'),
+  'the dashboard reader can see when someone left'
+);
+select ok(
+  not has_column_privilege('sherlock_ingest', 'telemetry.people', 'left_at', 'update')
+  and not has_column_privilege('sherlock_ingest', 'telemetry.people', 'left_at', 'insert'),
+  'collectors cannot set or clear when someone left'
+);
 select has_column(
   'telemetry', 'ingest_batches', 'processing_class_hint',
   'transport workload class is an auditable ingest fact'

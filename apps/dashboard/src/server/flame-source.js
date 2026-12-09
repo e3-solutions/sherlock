@@ -224,23 +224,53 @@ activity_candidates as materialized (
 )`;
 }
 
-export const PEOPLE_SQL = `
+// The board hides a person who has left (telemetry.people.left_at) once the
+// viewed window starts at or after that time. Earlier windows still show them,
+// and their rows and sessions are never removed. MCP reads do not use this.
+export function presentInWindowSql(person, windowStart) {
+  return `(${person}.left_at is null or ${person}.left_at > ${windowStart})`;
+}
+
+function peopleSql({ boardWindowStart = null } = {}) {
+  return `
 select pe.id::text as person_id,
        coalesce(nullif(btrim(pe.display_name), ''), pe.identity_key) as display_name
   from telemetry.people pe
  where pe.workspace_id = $1
    and pe.github_id is distinct from 'sherlock-smoke'
    and split_part(pe.email, '@', 2) = $3
-   and split_part(pe.email, '@', 3) = ''
+   and split_part(pe.email, '@', 3) = ''${boardWindowStart === null ? "" : `
+   and ${presentInWindowSql("pe", boardWindowStart)}`}
  order by lower(coalesce(nullif(btrim(pe.display_name), ''), pe.identity_key)), pe.id
  limit $2
 `;
+}
 
+// Everyone in the workspace domain, including people who have left.
+export const PEOPLE_SQL = peopleSql();
+// The board roster for the window that starts at $4.
+export const BOARD_PEOPLE_SQL = peopleSql({ boardWindowStart: "$4::timestamptz" });
+
+/** Start of the 24-hour board window that ends at the last 10-minute boundary. */
+export function boardWindowStart(read) {
+  const endMs = Math.floor(asDate(read).getTime() / BUCKET_MS) * BUCKET_MS;
+  return new Date(endMs - BUCKET_COUNT * BUCKET_MS);
+}
+
+function hasLeftBy(leftAt, windowStart) {
+  return leftAt !== null && leftAt !== undefined &&
+    asDate(leftAt).getTime() <= windowStart.getTime();
+}
+
+// left_at lets the receipt drop the same people the timeline roster hides;
+// the browser requires both rosters to match exactly.
 export const FRESHNESS_SQL = `
-select read_at, raw_watermark, canonical_watermark,
-       oldest_pending_normalize, pending_normalize_count,
-       person_id::text, latest_canonical_activity
-  from analytics.read_dashboard_freshness($1, $2, $3, $4)
+select f.read_at, f.raw_watermark, f.canonical_watermark,
+       f.oldest_pending_normalize, f.pending_normalize_count,
+       f.person_id::text, f.latest_canonical_activity, pe.left_at
+  from analytics.read_dashboard_freshness($1, $2, $3, $4) f
+  left join telemetry.people pe
+    on pe.workspace_id = $1 and pe.id = f.person_id
 `;
 
 function promptsCte({
@@ -504,6 +534,7 @@ with p as materialized (
      and pe.github_id is distinct from 'sherlock-smoke'
      and split_part(pe.email, '@', 2) = p.expected_email_domain
      and split_part(pe.email, '@', 3) = ''
+     and ${presentInWindowSql("pe", "p.start_at")}
 ), ${automatedClassificationCte({ end: "greatest(p.end_at, p.read_at)" })}, buckets as materialized (
   select generate_series(p.start_at, p.end_at - interval '10 minutes',
                          interval '10 minutes') bucket_start
@@ -1225,6 +1256,7 @@ with p as not materialized (
      and pe.github_id is distinct from 'sherlock-smoke'
      and split_part(pe.email, '@', 2) = p.expected_email_domain
      and split_part(pe.email, '@', 3) = ''
+     and ${presentInWindowSql("pe", "p.start_at")}
 ), buckets as materialized (
   select generate_series(p.start_at, p.end_at - interval '10 minutes',
                          interval '10 minutes') bucket_start
@@ -1987,6 +2019,7 @@ export function buildFreshnessPayload(rows, maxPeople) {
 
   const ids = new Set();
   const people = [];
+  const windowStart = boardWindowStart(read);
   for (const row of rows) {
     const rowRead = asDate(row.read_at);
     const rowPending = count(row.pending_normalize_count);
@@ -2007,6 +2040,7 @@ export function buildFreshnessPayload(rows, maxPeople) {
     if (latest !== null && latest > read) {
       throw new FlameSourceError("flame_database_result_invalid");
     }
+    if (hasLeftBy(row.left_at, windowStart)) continue;
     people.push({ id, lastActivity: latest?.toISOString() ?? null });
   }
 
@@ -2222,12 +2256,11 @@ export class DirectFlameSource {
         signal,
       ))[0];
       const read = now ? asDate(now) : asDate(receipt.now);
-      const endMs = Math.floor(read.getTime() / BUCKET_MS) * BUCKET_MS;
-      const start = new Date(endMs - 24 * 60 * 60 * 1000);
-      const end = new Date(endMs);
+      const start = boardWindowStart(read);
+      const end = new Date(start.getTime() + BUCKET_COUNT * BUCKET_MS);
       const roster = await runQuery(tx,
-        PEOPLE_SQL,
-        [this.workspaceId, this.maxPeople + 1, this.expectedEmailDomain],
+        BOARD_PEOPLE_SQL,
+        [this.workspaceId, this.maxPeople + 1, this.expectedEmailDomain, start.toISOString()],
         signal,
       );
       if (roster.length > this.maxPeople) {
