@@ -1099,8 +1099,45 @@ function projectedEvidenceCte({
      and split_part(evidence_person.email, '@', 2) = p.expected_email_domain
      and split_part(evidence_person.email, '@', 3) = ''` : ""}
      ${visibility}`;
-  const splitCandidates = splitEvidenceWindows
+  // A person-scoped anchor lookup must not filter by person inside the index
+  // scan: the person-leading reader index has no anchor-time key, so the
+  // planner would walk that person's whole projection history (COR-5727).
+  // Read the short anchor window from the anchor-ordered index first, then
+  // keep the requested person.
+  const anchorWindowFirst = splitEvidenceWindows && personScoped &&
+    evidenceKind !== "activity";
+  const anchorWindow = anchorWindowFirst
     ? `
+prompt_anchor_window as materialized (
+  select revision.id, revision.workspace_id, revision.frame_version,
+         revision.session_id, revision.person_id,
+         revision.evidence_kind, revision.source_event_id,
+         revision.anchor_observed_at, revision.observed_at,
+         revision.actor_role, revision.prompt_identity,
+         revision.is_tombstone, revision.is_summary_candidate,
+         revision.event_kind, revision.message_role, revision.message_origin
+    from analytics.frame_evidence_revisions revision cross join p
+   where revision.workspace_id = p.workspace_id
+     and revision.frame_version = p.frame_version
+     and revision.evidence_kind = 'prompt'
+     and revision.anchor_observed_at >= p.prompt_start
+     and revision.anchor_observed_at < p.prompt_end
+     ${sessionScoped ? "and revision.session_id = p.session_id" : ""}
+     ${visibility}
+), `
+    : "";
+  const anchorBranchSource = anchorWindowFirst
+    ? "prompt_anchor_window revision"
+    : "analytics.frame_evidence_revisions revision";
+  const anchorBranchScope = anchorWindowFirst
+    ? `
+     and revision.person_id = p.person_id
+     and evidence_person.github_id is distinct from 'sherlock-smoke'
+     and split_part(evidence_person.email, '@', 2) = p.expected_email_domain
+     and split_part(evidence_person.email, '@', 3) = ''`
+    : candidateScope;
+  const splitCandidates = splitEvidenceWindows
+    ? `${anchorWindow}
 frame_revision_candidates as materialized (
   select revision.id, revision.session_id, revision.person_id,
          revision.evidence_kind, revision.source_event_id,
@@ -1124,12 +1161,12 @@ frame_revision_candidates as materialized (
          revision.actor_role, revision.prompt_identity,
          revision.is_tombstone${includeSummaryCandidates ? ", revision.is_summary_candidate" : ""}
          ${sessionScoped ? ", revision.event_kind, revision.message_role, revision.message_origin" : ""}
-    from analytics.frame_evidence_revisions revision
+    from ${anchorBranchSource}
     ${candidatePersonJoin}
     cross join p
    where revision.workspace_id = p.workspace_id
      and revision.frame_version = p.frame_version
-     ${candidateScope}
+     ${anchorBranchScope}
      and revision.evidence_kind = 'prompt'
      and revision.anchor_observed_at >= p.prompt_start
      and revision.anchor_observed_at < p.prompt_end
@@ -1416,33 +1453,68 @@ with p as materialized (
    group by session_id, semantic_role
    order by first_at, session_id, semantic_role
    limit $10
-), session_summary_candidates as materialized (
-  select grouped.session_id, grouped.semantic_role,
-         evidence.source_event_id, evidence.observed_at
-    from grouped
-    join projected_activity evidence
-      on evidence.session_id = grouped.session_id
-     and case when evidence.actor_role = 'primary' then 'agent'
-              when evidence.actor_role = 'worker' then 'subagent'
-              else 'unclassified' end = grouped.semantic_role
-   where evidence.is_summary_candidate
-), session_summaries as materialized (
-  select candidate.session_id, candidate.semantic_role,
-         (array_agg(source.content_excerpt order by candidate.observed_at,
-                    candidate.source_event_id) filter (
-           where ${dashboardSummaryContentPredicate("source.content_excerpt")}
-         ))[1] summary
-    from session_summary_candidates candidate
-    join telemetry.events source
-      on source.workspace_id = $1 and source.id = candidate.source_event_id
-   group by candidate.session_id, candidate.semantic_role
 )
 select grouped.session_id::text session_id, grouped.semantic_role,
-       grouped.first_at, grouped.last_at, grouped.event_count, grouped.is_automated_run,
-       session_summaries.summary
+       grouped.first_at, grouped.last_at, grouped.event_count, grouped.is_automated_run
   from grouped
-  left join session_summaries using (session_id, semantic_role)
  order by grouped.first_at, grouped.session_id, grouped.semantic_role
+`;
+
+// A work row's summary is the first human-readable summary candidate in that
+// session across the whole snapshot day, not just the bar. Reading it here,
+// for only the bar's sessions, keeps the bar's own scan to ten minutes.
+// $7 is the bar's session ids; revisions keep their session across versions.
+export const PROJECTION_INTERVAL_SUMMARIES_SQL = `
+with p as materialized (
+  select $1::uuid workspace_id, $2::text frame_version,
+         $3::pg_snapshot snapshot, $4::uuid person_id,
+         $5::timestamptz start_at, $6::timestamptz end_at,
+         $5::timestamptz - interval '${ACTIVITY_REPRESENTATION_NEIGHBORHOOD_SECONDS} seconds' activity_start,
+         $6::timestamptz + interval '${ACTIVITY_REPRESENTATION_NEIGHBORHOOD_SECONDS} seconds' activity_end,
+         $8::text expected_email_domain
+), latest_session_activity as materialized (
+  select distinct on (revision.source_event_id)
+         revision.session_id, revision.source_event_id, revision.observed_at,
+         revision.actor_role, revision.is_summary_candidate, revision.is_tombstone
+    from analytics.frame_evidence_revisions revision
+    join telemetry.people evidence_person
+      on evidence_person.workspace_id = revision.workspace_id
+     and evidence_person.id = revision.person_id
+    cross join p
+   where revision.workspace_id = p.workspace_id
+     and revision.frame_version = p.frame_version
+     and revision.person_id = p.person_id
+     and revision.session_id = any($7::uuid[])
+     and revision.evidence_kind = 'activity'
+     and revision.observed_at >= p.activity_start
+     and revision.observed_at < p.activity_end
+     and evidence_person.github_id is distinct from 'sherlock-smoke'
+     and split_part(evidence_person.email, '@', 2) = p.expected_email_domain
+     and split_part(evidence_person.email, '@', 3) = ''
+     and pg_visible_in_snapshot(revision.xmin::text::xid8, p.snapshot)
+   order by revision.source_event_id, revision.id desc
+), session_summary_candidates as materialized (
+  select latest.session_id,
+         case when latest.actor_role = 'primary' then 'agent'
+              when latest.actor_role = 'worker' then 'subagent'
+              else 'unclassified' end semantic_role,
+         latest.source_event_id, latest.observed_at
+    from latest_session_activity latest cross join p
+   where latest.is_summary_candidate
+     and not latest.is_tombstone
+     and latest.actor_role <> 'guardian'
+     and latest.observed_at >= p.start_at
+     and latest.observed_at < p.end_at
+)
+select candidate.session_id::text session_id, candidate.semantic_role,
+       (array_agg(source.content_excerpt order by candidate.observed_at,
+                  candidate.source_event_id) filter (
+         where ${dashboardSummaryContentPredicate("source.content_excerpt")}
+       ))[1] summary
+  from session_summary_candidates candidate
+  join telemetry.events source
+    on source.workspace_id = $1 and source.id = candidate.source_event_id
+ group by candidate.session_id, candidate.semantic_role
 `;
 
 export const PROJECTION_INTERVAL_PROMPTS_SQL = `
@@ -2126,6 +2198,13 @@ export class DirectFlameSource {
       max_lifetime: null,
       connection: { application_name: this.applicationName },
     });
+    // Bar clicks (interval, work and prompt detail) are short, interactive
+    // reads. Give them their own clients so they never queue behind a
+    // two-minute timeline or MCP query on the shared pool.
+    this.evidenceSql = postgres(dashboardDatabaseUrl(databaseUrl), {
+      prepare: false, max: 2, idle_timeout: null, connect_timeout: 10, max_lifetime: null,
+      connection: { application_name: `${this.applicationName}:ev` },
+    });
   }
 
   async reserveCapacity() {
@@ -2155,7 +2234,11 @@ export class DirectFlameSource {
   }
 
   async close() {
-    await Promise.all([this.sql.end({ timeout: 5 }), this.overviewSql?.end({ timeout: 5 })]);
+    await Promise.all([
+      this.sql.end({ timeout: 5 }),
+      this.overviewSql?.end({ timeout: 5 }),
+      this.evidenceSql?.end({ timeout: 5 }),
+    ]);
   }
 
   async transaction(callback, {
@@ -2427,14 +2510,17 @@ export class DirectFlameSource {
       const projected = [FRAME_VERSION, PREVIOUS_FRAME_VERSION, COMPATIBLE_WORK_FRAME_VERSION]
         .includes(snapshotReceipt.frameVersion);
       const workLimit = INTERVAL_WORK_LIMIT + 1;
+      // Projected work scans only the bar plus its 6 s slack: an activity
+      // row's time is fixed across revisions, so the latest revision is the
+      // same as over the day. Summaries are read day-wide below (COR-5727).
       const work = projected
         ? await runQuery(tx, classificationSnapshotQuery(PROJECTION_INTERVAL_WORK_SQL, snapshotReceipt), [
           this.workspaceId,
           snapshotReceipt.frameVersion,
           snapshotReceipt.snapshot,
           personId,
-          bounds.snapshotStart.toISOString(),
-          bounds.snapshotEnd.toISOString(),
+          startAt.toISOString(),
+          bounds.bucketEnd.toISOString(),
           startAt.toISOString(),
           bounds.bucketEnd.toISOString(),
           this.expectedEmailDomain,
@@ -2456,6 +2542,25 @@ export class DirectFlameSource {
       if (work.length === workLimit) {
         throw new FlameSourceError("flame_interval_work_result_too_large");
       }
+      if (projected && work.length > 0) {
+        const summaries = await runQuery(tx, PROJECTION_INTERVAL_SUMMARIES_SQL, [
+          this.workspaceId,
+          snapshotReceipt.frameVersion,
+          snapshotReceipt.snapshot,
+          personId,
+          bounds.snapshotStart.toISOString(),
+          bounds.snapshotEnd.toISOString(),
+          tx.array([...new Set(work.map((row) => String(row.session_id)))]),
+          this.expectedEmailDomain,
+        ], signal);
+        const summaryByWork = new Map(summaries.map((row) => [
+          `${row.session_id}:${row.semantic_role}`,
+          row.summary,
+        ]));
+        for (const row of work) {
+          row.summary = summaryByWork.get(`${row.session_id}:${row.semantic_role}`) ?? null;
+        }
+      }
       const pullRequests = work.length === 0
         ? []
         : await runQuery(tx, INTERVAL_PULL_REQUESTS_SQL, [
@@ -2475,6 +2580,8 @@ export class DirectFlameSource {
           snapshotReceipt.frameVersion,
           snapshotReceipt.snapshot,
           personId,
+          // Prompts keep the snapshot day so a prompt identity seen earlier
+          // that day is still counted once, like the timeline's own count.
           bounds.snapshotStart.toISOString(),
           bounds.snapshotEnd.toISOString(),
           startAt.toISOString(),
@@ -2509,7 +2616,7 @@ export class DirectFlameSource {
         work: [...nativeWork, ...recovered].sort((a,b)=>Date.parse(a.firstAt)-Date.parse(b.firstAt) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
         prompts: prompts.map(promptFromRow),
       };
-    }, { signal });
+    }, { signal, pool: this.evidenceSql ?? this.sql });
   }
 
   async fetchWork({
@@ -2604,7 +2711,7 @@ export class DirectFlameSource {
         items: pageRows.map(detailItemFromRow),
         nextCursor,
       };
-    }, { signal });
+    }, { signal, pool: this.evidenceSql ?? this.sql });
   }
 
   async fetchPromptEvidence({ personId, start, snapshot, signal, now }) {
@@ -2628,6 +2735,8 @@ export class DirectFlameSource {
           snapshotReceipt.frameVersion,
           snapshotReceipt.snapshot,
           personId,
+          // Prompts keep the snapshot day so a prompt identity seen earlier
+          // that day is still counted once, like the timeline's own count.
           bounds.snapshotStart.toISOString(),
           bounds.snapshotEnd.toISOString(),
           startAt.toISOString(),
@@ -2658,6 +2767,6 @@ export class DirectFlameSource {
         eligiblePromptCount,
         prompts: rows.map(promptEvidenceFromRow),
       };
-    }, { signal });
+    }, { signal, pool: this.evidenceSql ?? this.sql });
   }
 }

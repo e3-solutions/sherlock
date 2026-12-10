@@ -174,9 +174,13 @@ database host's IPv6-only DNS record. Store a current Supabase secret key in
 `SUPABASE_SERVICE_ROLE_KEY`; the variable name is retained for compatibility,
 but a legacy service-role JWT is not required.
 
-Each dashboard warms two client connections before serving. Shared Supabase
-pooler URLs use transaction mode, so these clients do not retain two PostgreSQL
-backends while idle; worker connections remain in session mode.
+Each dashboard warms its shared-read and overview-authorization clients (two
+each) before serving; its two bar-click evidence clients connect on first use.
+Shared Supabase pooler URLs use transaction mode, so these six clients do not
+retain PostgreSQL backends while idle and borrow pooler backends only for the
+length of a transaction; worker connections remain in session mode. A dashboard
+pointed at a direct or session-mode URL would hold up to six backends, which
+the eight-session dashboard envelope below does not cover.
 Before every claim, the worker uses its pinned handoff session to read
 PostgreSQL's usable limit plus live worker/dashboard client counts. It budgets
 the worker's full seven-session rolling envelope and an eight-session dashboard
