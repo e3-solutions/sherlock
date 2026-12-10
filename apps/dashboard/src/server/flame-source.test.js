@@ -1454,9 +1454,11 @@ describe("Sherlock Flame payload", () => {
       array: (values) => values,
     });
 
+    // A bar later than the snapshot-day start tells the bar and day bounds apart.
+    const barStart = new Date(START.getTime() + 6 * BUCKET_MS);
     await source.fetchInterval({
       personId,
-      start: START.toISOString(),
+      start: barStart.toISOString(),
       snapshot: encodeProjectionSnapshotToken({
         snapshot: PG_SNAPSHOT,
         read: READ,
@@ -1467,11 +1469,11 @@ describe("Sherlock Flame payload", () => {
     expect(unsafe.mock.calls[1][0]).toBe(PROJECTION_INTERVAL_WORK_SQL);
     expect(unsafe.mock.calls[1][1][1]).toBe(COMPATIBLE_WORK_FRAME_VERSION);
     // Projected interval reads scan the bar, not the snapshot day (COR-5727).
-    const bucketEnd = new Date(START.getTime() + 10 * 60 * 1000).toISOString();
+    const bucketEnd = new Date(barStart.getTime() + 10 * 60 * 1000).toISOString();
     expect(unsafe.mock.calls[1][1].slice(4, 8)).toEqual([
-      START.toISOString(),
+      barStart.toISOString(),
       bucketEnd,
-      START.toISOString(),
+      barStart.toISOString(),
       bucketEnd,
     ]);
     expect(unsafe.mock.calls[2][0]).toBe(PROJECTION_INTERVAL_PROMPTS_SQL);
@@ -1480,7 +1482,7 @@ describe("Sherlock Flame payload", () => {
     expect(unsafe.mock.calls[2][1].slice(4, 8)).toEqual([
       START.toISOString(),
       "2026-08-17T12:00:00.000Z",
-      START.toISOString(),
+      barStart.toISOString(),
       bucketEnd,
     ]);
     expect(unsafe.mock.calls[2][1][9]).toBe(INTERVAL_PROMPT_LIMIT + 1);
@@ -1588,11 +1590,12 @@ describe("Sherlock Flame payload", () => {
       snapshot: PG_SNAPSHOT, read: READ, frameVersion: FRAME_VERSION,
     });
 
-    await source.fetchPromptEvidence({ personId, start: START.toISOString(), snapshot });
+    const barStart = new Date(START.getTime() + 6 * BUCKET_MS);
+    await source.fetchPromptEvidence({ personId, start: barStart.toISOString(), snapshot });
     expect(unsafe.mock.calls[1][0]).toBe(PROJECTION_INTERVAL_PROMPTS_SQL);
-    const bucketEnd = new Date(START.getTime() + BUCKET_MS).toISOString();
+    const bucketEnd = new Date(barStart.getTime() + BUCKET_MS).toISOString();
     expect(unsafe.mock.calls[1][1].slice(4, 8)).toEqual([
-      START.toISOString(), "2026-08-17T12:00:00.000Z", START.toISOString(), bucketEnd,
+      START.toISOString(), "2026-08-17T12:00:00.000Z", barStart.toISOString(), bucketEnd,
     ]);
 
     unsafe.mockReset().mockResolvedValue([])
