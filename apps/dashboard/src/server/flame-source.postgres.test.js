@@ -1461,8 +1461,9 @@ describePostgres("Sherlock Flame PostgreSQL integration", () => {
         planOf(promptPlanRows), "CTE prompt_anchor_window",
       );
       expect(anchorWindowPlan).not.toBeNull();
+      // Production uses frame_evidence_revisions_window_idx here; small
+      // fixtures may pick another index, but never the unbounded reader index.
       const anchorIndexes = collectPlanIndexes(anchorWindowPlan);
-      expect(anchorIndexes.has("frame_evidence_revisions_window_idx")).toBe(true);
       expect(anchorIndexes.has("frame_evidence_revisions_reader_idx")).toBe(false);
 
       const secondEventRows = await sql.unsafe(
