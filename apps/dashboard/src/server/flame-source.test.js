@@ -1476,9 +1476,10 @@ describe("Sherlock Flame payload", () => {
     ]);
     expect(unsafe.mock.calls[2][0]).toBe(PROJECTION_INTERVAL_PROMPTS_SQL);
     expect(unsafe.mock.calls[2][1][1]).toBe(COMPATIBLE_WORK_FRAME_VERSION);
+    // Prompts keep the snapshot day for day-wide prompt de-duplication.
     expect(unsafe.mock.calls[2][1].slice(4, 8)).toEqual([
       START.toISOString(),
-      bucketEnd,
+      "2026-08-17T12:00:00.000Z",
       START.toISOString(),
       bucketEnd,
     ]);
@@ -1570,7 +1571,7 @@ describe("Sherlock Flame payload", () => {
     expect(unsafe.mock.calls[2][0]).toBe(PROJECTION_INTERVAL_PROMPTS_SQL);
   });
 
-  it("reads MCP prompt evidence and work detail on the evidence pool within the bar", async () => {
+  it("reads MCP prompt evidence and work detail on the evidence pool", async () => {
     const source = Object.create(DirectFlameSource.prototype);
     source.workspaceId = "11111111-1111-4111-8111-111111111111";
     source.expectedEmailDomain = "e3group.ai";
@@ -1591,7 +1592,7 @@ describe("Sherlock Flame payload", () => {
     expect(unsafe.mock.calls[1][0]).toBe(PROJECTION_INTERVAL_PROMPTS_SQL);
     const bucketEnd = new Date(START.getTime() + BUCKET_MS).toISOString();
     expect(unsafe.mock.calls[1][1].slice(4, 8)).toEqual([
-      START.toISOString(), bucketEnd, START.toISOString(), bucketEnd,
+      START.toISOString(), "2026-08-17T12:00:00.000Z", START.toISOString(), bucketEnd,
     ]);
 
     unsafe.mockReset().mockResolvedValue([])

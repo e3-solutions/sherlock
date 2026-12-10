@@ -2510,8 +2510,9 @@ export class DirectFlameSource {
       const projected = [FRAME_VERSION, PREVIOUS_FRAME_VERSION, COMPATIBLE_WORK_FRAME_VERSION]
         .includes(snapshotReceipt.frameVersion);
       const workLimit = INTERVAL_WORK_LIMIT + 1;
-      // Projected reads scan only the bar (plus each query's matching
-      // slack); the summaries below are the one day-wide lookup (COR-5727).
+      // Projected work scans only the bar plus its 6 s slack: an activity
+      // row's time is fixed across revisions, so the latest revision is the
+      // same as over the day. Summaries are read day-wide below (COR-5727).
       const work = projected
         ? await runQuery(tx, classificationSnapshotQuery(PROJECTION_INTERVAL_WORK_SQL, snapshotReceipt), [
           this.workspaceId,
@@ -2579,8 +2580,10 @@ export class DirectFlameSource {
           snapshotReceipt.frameVersion,
           snapshotReceipt.snapshot,
           personId,
-          startAt.toISOString(),
-          bounds.bucketEnd.toISOString(),
+          // Prompts keep the snapshot day so a prompt identity seen earlier
+          // that day is still counted once, like the timeline's own count.
+          bounds.snapshotStart.toISOString(),
+          bounds.snapshotEnd.toISOString(),
           startAt.toISOString(),
           bounds.bucketEnd.toISOString(),
           this.expectedEmailDomain,
@@ -2732,8 +2735,10 @@ export class DirectFlameSource {
           snapshotReceipt.frameVersion,
           snapshotReceipt.snapshot,
           personId,
-          startAt.toISOString(),
-          bounds.bucketEnd.toISOString(),
+          // Prompts keep the snapshot day so a prompt identity seen earlier
+          // that day is still counted once, like the timeline's own count.
+          bounds.snapshotStart.toISOString(),
+          bounds.snapshotEnd.toISOString(),
           startAt.toISOString(),
           bounds.bucketEnd.toISOString(),
           this.expectedEmailDomain,

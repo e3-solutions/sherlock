@@ -8,6 +8,7 @@ import {
   BUCKET_MS,
   CLAUDE_NORMALIZER_VERSION,
   decodeSnapshotToken,
+  encodeProjectionSnapshotToken,
   classificationSnapshotQuery,
   INTERVAL_PROMPTS_SQL,
   INTERVAL_WORK_SQL,
@@ -655,6 +656,62 @@ describePostgres("Sherlock Flame PostgreSQL integration", () => {
         humanContent,
       ]);
       expect(Number(prompts[0].eligible_prompt_count)).toBe(2);
+
+      // COR-5727: a bar's work scan covers only that bar, but its summary is
+      // still the session's first readable summary across the snapshot day.
+      const laterBarStart = new Date(bucketStart.getTime() + BUCKET_MS);
+      const laterAt = new Date(laterBarStart.getTime() + 5_000);
+      const [laterEvent] = await sql.unsafe(
+        `insert into telemetry.events (
+           workspace_id, session_id, source_record_id, normalizer_version,
+           projection_index, source_priority, event_kind, event_subtype,
+           actor_role, occurred_at, observed_at, server_received_at
+         ) values ($1, $2, $3, $4, 1, 100, 'reasoning', 'reasoning',
+                   'primary', $5, $5, $5)
+         returning id::text id`,
+        [workspaceId, sessionId, records[0].id, NORMALIZER_VERSION, laterAt.toISOString()],
+      );
+      await sql.unsafe(
+        `insert into analytics.frame_evidence_revisions (
+           receipt_id, workspace_id, session_id, person_id, frame_version,
+           evidence_kind, source_event_id, anchor_observed_at, observed_at,
+           actor_role, event_kind, event_subtype, message_role, message_origin,
+           prompt_identity, is_summary_candidate, is_tombstone
+         ) values ($1, $2, $3, $4, $5, 'activity', $6, $7, $7, 'primary',
+                   'reasoning', 'reasoning', null, null, null, false, false)`,
+        [receipts[0].id, workspaceId, sessionId, personId, FRAME_VERSION,
+          laterEvent.id, laterAt.toISOString()],
+      );
+      const read = new Date(bucketStart.getTime() + 3 * BUCKET_MS);
+      const laterSnapshot = (await sql.unsafe(
+        "select pg_current_snapshot()::text snapshot",
+      ))[0].snapshot;
+      const source = new DirectFlameSource({
+        databaseUrl: DATABASE_URL,
+        workspaceId,
+        expectedEmailDomain: "e3group.ai",
+      });
+      try {
+        const interval = await source.fetchInterval({
+          personId,
+          start: laterBarStart.toISOString(),
+          snapshot: encodeProjectionSnapshotToken({
+            snapshot: laterSnapshot, read, frameVersion: FRAME_VERSION,
+          }),
+          now: read,
+        });
+        expect(interval.work).toHaveLength(1);
+        expect(interval.work[0]).toMatchObject({
+          sessionId,
+          role: "agent",
+          eventCount: 1,
+          firstAt: laterAt.toISOString(),
+          summary: humanContent,
+        });
+        expect(interval.prompts).toEqual([]);
+      } finally {
+        await source.close();
+      }
     } finally {
       await sql.unsafe(
         "delete from analytics.frame_evidence_revisions where workspace_id = $1",
@@ -1376,8 +1433,10 @@ describePostgres("Sherlock Flame PostgreSQL integration", () => {
               FRAME_VERSION,
               projectedSnapshot.snapshot,
               personId,
-              bucketStart.toISOString(),
-              bucketEndIso,
+              projectedDay.start,
+              new Date(
+                new Date(projectedDay.start).getTime() + 24 * 60 * 60 * 1000,
+              ).toISOString(),
               bucketStart.toISOString(),
               bucketEndIso,
               "e3group.ai",
@@ -1399,9 +1458,9 @@ describePostgres("Sherlock Flame PostgreSQL integration", () => {
         planOf(promptPlanRows), "CTE prompt_anchor_window",
       );
       expect(anchorWindowPlan).not.toBeNull();
-      expect([...collectPlanIndexes(anchorWindowPlan)]).toEqual([
-        "frame_evidence_revisions_window_idx",
-      ]);
+      const anchorIndexes = collectPlanIndexes(anchorWindowPlan);
+      expect(anchorIndexes.has("frame_evidence_revisions_window_idx")).toBe(true);
+      expect(anchorIndexes.has("frame_evidence_revisions_reader_idx")).toBe(false);
 
       const secondEventRows = await sql.unsafe(
         `insert into telemetry.events (
