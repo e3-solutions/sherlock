@@ -3,8 +3,11 @@
 The dashboard serves the CodeActivity Flame experience from Sherlock's canonical
 private telemetry schemas. It is a single workspace-scoped service: every query
 uses SHERLOCK_WORKSPACE_ID, requires the service's approved
-SHERLOCK_DASHBOARD_EMAIL_DOMAIN, and uses one small connection pool whose
-transactions are repeatable-read, read-only, and pinned to `sherlock_reader`.
+SHERLOCK_DASHBOARD_EMAIL_DOMAIN, and uses three small connection pools of two
+clients each: shared reads (timeline and MCP), overview authorization, and
+bar-click evidence (interval, work and prompt detail), so a click never queues
+behind a two-minute timeline query. Their transactions are repeatable-read,
+read-only, and pinned to `sherlock_reader`.
 The one exception is the MCP excerpt-read audit, which appends rows only through
 `sherlock_audit.record_excerpt_reads()` in a short read-write transaction.
 

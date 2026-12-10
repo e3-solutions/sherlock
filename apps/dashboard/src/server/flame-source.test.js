@@ -31,6 +31,7 @@ import {
   PROJECTION_FLAME_COUNTS_SQL,
   PROJECTION_FLAME_SQL,
   PROJECTION_INTERVAL_PROMPTS_SQL,
+  PROJECTION_INTERVAL_SUMMARIES_SQL,
   PROJECTION_INTERVAL_WORK_SQL,
   PROJECTION_WORK_DETAIL_SQL,
   SIXTYFOUR_DASHBOARD_EMAIL_DOMAIN,
@@ -1081,10 +1082,12 @@ describe("Sherlock Flame payload", () => {
 
   it("screens session labels without removing submitted prompt evidence", () => {
     expect(INTERVAL_WORK_SQL).toContain("<recommended_plugins>");
-    expect(PROJECTION_INTERVAL_WORK_SQL).toContain("<recommended_plugins>");
-    expect(PROJECTION_INTERVAL_WORK_SQL).toContain("<codex_delegation>");
-    expect(PROJECTION_INTERVAL_WORK_SQL).toContain("is_summary_candidate");
-    expect(PROJECTION_INTERVAL_WORK_SQL).toContain(
+    // Projected work summaries come from their own day-wide query (COR-5727).
+    expect(PROJECTION_INTERVAL_WORK_SQL).not.toContain("telemetry.events");
+    expect(PROJECTION_INTERVAL_SUMMARIES_SQL).toContain("<recommended_plugins>");
+    expect(PROJECTION_INTERVAL_SUMMARIES_SQL).toContain("<codex_delegation>");
+    expect(PROJECTION_INTERVAL_SUMMARIES_SQL).toContain("is_summary_candidate");
+    expect(PROJECTION_INTERVAL_SUMMARIES_SQL).toContain(
       "array_agg(source.content_excerpt",
     );
     expect(PROJECTION_INTERVAL_PROMPTS_SQL).not.toContain(
@@ -1178,7 +1181,15 @@ describe("Sherlock Flame payload", () => {
       expect(arms).toHaveLength(3);
       for (const arm of arms) {
         expect(arm).toContain("and revision.person_id = p.person_id");
-        expect(arm).toContain("pg_visible_in_snapshot(revision.xmin::text::xid8, p.snapshot)");
+        if (arm.includes("from prompt_anchor_window revision")) {
+          // The anchor window applies snapshot visibility before the person filter.
+          const anchorWindow = query.split("prompt_anchor_window as materialized (")[1]
+            .split("frame_revision_candidates as materialized")[0];
+          expect(anchorWindow).toContain("pg_visible_in_snapshot(revision.xmin::text::xid8, p.snapshot)");
+          expect(anchorWindow).not.toContain("person_id = p.person_id");
+        } else {
+          expect(arm).toContain("pg_visible_in_snapshot(revision.xmin::text::xid8, p.snapshot)");
+        }
         expect(arm).toContain("revision.is_summary_candidate");
         expect(arm).toContain("evidence_person.github_id is distinct from 'sherlock-smoke'");
       }
@@ -1187,18 +1198,21 @@ describe("Sherlock Flame payload", () => {
       expect(query).not.toContain("telemetry.native_records");
       expect(query).not.toContain("telemetry.ingest_batches");
     }
-    expect(PROJECTION_INTERVAL_WORK_SQL.indexOf("limit $10")).toBeLessThan(
-      PROJECTION_INTERVAL_WORK_SQL.indexOf("join telemetry.events source"),
-    );
     expectSqlInOrder(
       PROJECTION_INTERVAL_WORK_SQL,
       "bucket_events as materialized",
       "evidence.observed_at >= p.bucket_start",
       "grouped as materialized",
       "limit $10",
+    );
+    expectSqlInOrder(
+      PROJECTION_INTERVAL_SUMMARIES_SQL,
+      "latest_session_activity as materialized",
+      "revision.session_id = any($7::uuid[])",
+      "pg_visible_in_snapshot(revision.xmin::text::xid8, p.snapshot)",
+      "order by revision.source_event_id, revision.id desc",
       "session_summary_candidates as materialized",
-      "join projected_activity evidence",
-      "session_summaries as materialized",
+      "not latest.is_tombstone",
       "join telemetry.events source",
     );
     expect(PROJECTION_INTERVAL_PROMPTS_SQL.indexOf("limit $10")).toBeLessThan(
@@ -1452,21 +1466,164 @@ describe("Sherlock Flame payload", () => {
 
     expect(unsafe.mock.calls[1][0]).toBe(PROJECTION_INTERVAL_WORK_SQL);
     expect(unsafe.mock.calls[1][1][1]).toBe(COMPATIBLE_WORK_FRAME_VERSION);
+    // Projected interval reads scan the bar, not the snapshot day (COR-5727).
+    const bucketEnd = new Date(START.getTime() + 10 * 60 * 1000).toISOString();
     expect(unsafe.mock.calls[1][1].slice(4, 8)).toEqual([
       START.toISOString(),
-      "2026-08-17T12:00:00.000Z",
+      bucketEnd,
       START.toISOString(),
-      new Date(START.getTime() + 10 * 60 * 1000).toISOString(),
+      bucketEnd,
     ]);
     expect(unsafe.mock.calls[2][0]).toBe(PROJECTION_INTERVAL_PROMPTS_SQL);
     expect(unsafe.mock.calls[2][1][1]).toBe(COMPATIBLE_WORK_FRAME_VERSION);
     expect(unsafe.mock.calls[2][1].slice(4, 8)).toEqual([
       START.toISOString(),
-      "2026-08-17T12:00:00.000Z",
+      bucketEnd,
       START.toISOString(),
-      new Date(START.getTime() + 10 * 60 * 1000).toISOString(),
+      bucketEnd,
     ]);
     expect(unsafe.mock.calls[2][1][9]).toBe(INTERVAL_PROMPT_LIMIT + 1);
+  });
+
+  it("reads projected work summaries across the snapshot day for only the bar's sessions", async () => {
+    const source = Object.create(DirectFlameSource.prototype);
+    source.workspaceId = "11111111-1111-4111-8111-111111111111";
+    source.expectedEmailDomain = "e3group.ai";
+    source.evidenceSql = { name: "evidence pool" };
+    const personId = "22222222-2222-4222-8222-222222222222";
+    const sessionA = "33333333-3333-4333-8333-333333333333";
+    const sessionB = "44444444-4444-4444-8444-444444444444";
+    const workRow = (sessionId, role, minute) => ({
+      session_id: sessionId,
+      semantic_role: role,
+      first_at: new Date(START.getTime() + minute * 60_000),
+      last_at: new Date(START.getTime() + (minute + 1) * 60_000),
+      event_count: 3,
+    });
+    const unsafe = vi.fn().mockResolvedValue([])
+      .mockResolvedValueOnce([{ now: new Date("2026-08-17T12:00:02.000Z") }])
+      .mockResolvedValueOnce([
+        workRow(sessionA, "agent", 1),
+        workRow(sessionA, "subagent", 2),
+        workRow(sessionB, "agent", 3),
+      ])
+      .mockResolvedValueOnce([
+        { session_id: sessionA, semantic_role: "agent", summary: "Started this morning" },
+        { session_id: sessionB, semantic_role: "agent", summary: "Fix the bar timeouts" },
+      ]);
+    let transactionOptions;
+    source.transaction = (callback, options) => {
+      transactionOptions = options;
+      return callback({ unsafe, array: (values) => values });
+    };
+    const snapshot = encodeProjectionSnapshotToken({
+      snapshot: PG_SNAPSHOT,
+      read: READ,
+      frameVersion: FRAME_VERSION,
+    });
+
+    const interval = await source.fetchInterval({
+      personId,
+      start: START.toISOString(),
+      snapshot,
+    });
+
+    expect(transactionOptions.pool).toBe(source.evidenceSql);
+    expect(unsafe.mock.calls[1][0]).toBe(PROJECTION_INTERVAL_WORK_SQL);
+    expect(unsafe.mock.calls[2][0]).toBe(PROJECTION_INTERVAL_SUMMARIES_SQL);
+    expect(unsafe.mock.calls[2][1]).toEqual([
+      source.workspaceId,
+      FRAME_VERSION,
+      PG_SNAPSHOT,
+      personId,
+      "2026-08-16T12:00:00.000Z",
+      "2026-08-17T12:00:00.000Z",
+      [sessionA, sessionB],
+      "e3group.ai",
+    ]);
+    expect(unsafe.mock.calls[4][0]).toBe(PROJECTION_INTERVAL_PROMPTS_SQL);
+    expect(interval.work.map(({ id, summary }) => [id, summary])).toEqual([
+      [`${sessionA}:agent`, "Started this morning"],
+      [`${sessionA}:subagent`, null],
+      [`${sessionB}:agent`, "Fix the bar timeouts"],
+    ]);
+  });
+
+  it("skips the summary lookup for an empty projected bar", async () => {
+    const source = Object.create(DirectFlameSource.prototype);
+    source.workspaceId = "11111111-1111-4111-8111-111111111111";
+    source.expectedEmailDomain = "e3group.ai";
+    const unsafe = vi.fn().mockResolvedValue([])
+      .mockResolvedValueOnce([{ now: new Date("2026-08-17T12:00:02.000Z") }]);
+    source.transaction = (callback) => callback({ unsafe, array: (values) => values });
+
+    await source.fetchInterval({
+      personId: "22222222-2222-4222-8222-222222222222",
+      start: START.toISOString(),
+      snapshot: encodeProjectionSnapshotToken({
+        snapshot: PG_SNAPSHOT, read: READ, frameVersion: FRAME_VERSION,
+      }),
+    });
+
+    expect(unsafe.mock.calls.map(([query]) => query))
+      .not.toContain(PROJECTION_INTERVAL_SUMMARIES_SQL);
+    expect(unsafe.mock.calls[2][0]).toBe(PROJECTION_INTERVAL_PROMPTS_SQL);
+  });
+
+  it("reads MCP prompt evidence and work detail on the evidence pool within the bar", async () => {
+    const source = Object.create(DirectFlameSource.prototype);
+    source.workspaceId = "11111111-1111-4111-8111-111111111111";
+    source.expectedEmailDomain = "e3group.ai";
+    source.evidenceSql = { name: "evidence pool" };
+    const personId = "22222222-2222-4222-8222-222222222222";
+    const pools = [];
+    const unsafe = vi.fn().mockResolvedValue([])
+      .mockResolvedValueOnce([{ now: new Date("2026-08-17T12:00:02.000Z") }]);
+    source.transaction = (callback, options) => {
+      pools.push(options.pool);
+      return callback({ unsafe, array: (values) => values });
+    };
+    const snapshot = encodeProjectionSnapshotToken({
+      snapshot: PG_SNAPSHOT, read: READ, frameVersion: FRAME_VERSION,
+    });
+
+    await source.fetchPromptEvidence({ personId, start: START.toISOString(), snapshot });
+    expect(unsafe.mock.calls[1][0]).toBe(PROJECTION_INTERVAL_PROMPTS_SQL);
+    const bucketEnd = new Date(START.getTime() + BUCKET_MS).toISOString();
+    expect(unsafe.mock.calls[1][1].slice(4, 8)).toEqual([
+      START.toISOString(), bucketEnd, START.toISOString(), bucketEnd,
+    ]);
+
+    unsafe.mockReset().mockResolvedValue([])
+      .mockResolvedValueOnce([{ now: new Date("2026-08-17T12:00:02.000Z") }]);
+    await expect(source.fetchWork({
+      personId,
+      start: START.toISOString(),
+      sessionId: "33333333-3333-4333-8333-333333333333",
+      role: "agent",
+      snapshot,
+    })).rejects.toMatchObject({ code: "flame_work_request_not_found" });
+    expect(pools).toEqual([source.evidenceSql, source.evidenceSql]);
+  });
+
+  it("reads person-scoped prompt anchors from the anchor-ordered window first", () => {
+    // COR-5727: a person filter on the anchor arm made the planner walk the
+    // person's whole history on the person-leading reader index.
+    const anchorWindow = PROJECTION_INTERVAL_PROMPTS_SQL
+      .split("prompt_anchor_window as materialized (")[1]
+      .split("frame_revision_candidates as materialized")[0];
+    expect(anchorWindow).toContain("revision.anchor_observed_at >= p.prompt_start");
+    expect(anchorWindow).toContain("revision.anchor_observed_at < p.prompt_end");
+    expect(anchorWindow).toContain("revision.evidence_kind = 'prompt'");
+    expect(anchorWindow).not.toContain("person_id = p.person_id");
+    expect(PROJECTION_INTERVAL_PROMPTS_SQL).toContain("from prompt_anchor_window revision");
+    for (const query of [
+      PROJECTION_FLAME_SQL,
+      PROJECTION_INTERVAL_WORK_SQL,
+      PROJECTION_WORK_DETAIL_SQL,
+    ]) {
+      expect(query).not.toContain("prompt_anchor_window");
+    }
   });
 
   it("distinguishes an expired snapshot from an invalid frame range", async () => {

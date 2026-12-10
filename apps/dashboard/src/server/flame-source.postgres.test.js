@@ -20,6 +20,7 @@ import {
   PROJECTION_FLAME_SQL,
   PROJECTION_FLAME_COUNTS_SQL,
   PROJECTION_INTERVAL_PROMPTS_SQL,
+  PROJECTION_INTERVAL_SUMMARIES_SQL,
   PROJECTION_INTERVAL_WORK_SQL,
 } from "./flame-source.js";
 import { expectUsageQueryParity } from "./test-fixtures/usage-query-oracle.js";
@@ -51,6 +52,22 @@ function collectPlanRelations(value, relations = new Set(), excludedSubplan = nu
     for (const child of Object.values(value)) collectPlanRelations(child, relations, excludedSubplan);
   }
   return relations;
+}
+
+function findPlanSubplan(value, subplanName) {
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const found = findPlanSubplan(item, subplanName);
+      if (found) return found;
+    }
+  } else if (value && typeof value === "object") {
+    if (value["Subplan Name"] === subplanName) return value;
+    for (const child of Object.values(value)) {
+      const found = findPlanSubplan(child, subplanName);
+      if (found) return found;
+    }
+  }
+  return null;
 }
 
 function collectPlanIndexes(value, indexes = new Set()) {
@@ -611,13 +628,28 @@ describePostgres("Sherlock Flame PostgreSQL integration", () => {
         ...queryArguments,
         200,
       ]);
+      expect(work[0]).not.toHaveProperty("summary");
+      const summaries = await sql.unsafe(PROJECTION_INTERVAL_SUMMARIES_SQL, [
+        workspaceId,
+        FRAME_VERSION,
+        snapshot,
+        personId,
+        bucketStart.toISOString(),
+        new Date(bucketStart.getTime() + BUCKET_MS).toISOString(),
+        sql.array([sessionId]),
+        "e3group.ai",
+      ]);
       const prompts = await sql.unsafe(PROJECTION_INTERVAL_PROMPTS_SQL, [
         ...queryArguments,
         200,
       ]);
 
       expect(work).toHaveLength(1);
-      expect(work[0].summary).toBe(humanContent);
+      expect(summaries).toEqual([{
+        session_id: sessionId,
+        semantic_role: "agent",
+        summary: humanContent,
+      }]);
       expect(prompts.map(({ content_excerpt }) => content_excerpt)).toEqual([
         runtimeContent,
         humanContent,
@@ -1306,7 +1338,8 @@ describePostgres("Sherlock Flame PostgreSQL integration", () => {
       const indexes = collectPlanIndexes(plan);
       expect(relations.has("frame_evidence_revisions")).toBe(true);
       expect(relations.has("frame_projection_receipts")).toBe(false);
-      expect(relations.has("events")).toBe(true);
+      // Work summaries are read by their own query (COR-5727).
+      expect(relations.has("events")).toBe(false);
       // Source-session RLS authorizes origin metadata once in its materialized
       // CTE. Projected activity itself must still avoid mutable session joins.
       expect(relations.has("bonaparte_run_classifications")).toBe(true);
@@ -1316,7 +1349,59 @@ describePostgres("Sherlock Flame PostgreSQL integration", () => {
       expect([...indexes].some((name) =>
         name.startsWith("frame_evidence_revisions_")
       )).toBe(true);
-      expect([...indexes].some((name) => name.startsWith("events_"))).toBe(true);
+      const bucketEndIso = new Date(bucketStart.getTime() + BUCKET_MS).toISOString();
+      const [summaryPlanRows, promptPlanRows] = await sql.begin(async (tx) => {
+        await tx.unsafe("set local role sherlock_reader");
+        await tx.unsafe("set local enable_seqscan = off");
+        return [
+          await tx.unsafe(
+            `explain (format json, costs off) ${PROJECTION_INTERVAL_SUMMARIES_SQL}`,
+            [
+              workspaceId,
+              FRAME_VERSION,
+              projectedSnapshot.snapshot,
+              personId,
+              projectedDay.start,
+              new Date(
+                new Date(projectedDay.start).getTime() + 24 * 60 * 60 * 1000,
+              ).toISOString(),
+              tx.array([sessionId]),
+              "e3group.ai",
+            ],
+          ),
+          await tx.unsafe(
+            `explain (format json, costs off) ${PROJECTION_INTERVAL_PROMPTS_SQL}`,
+            [
+              workspaceId,
+              FRAME_VERSION,
+              projectedSnapshot.snapshot,
+              personId,
+              bucketStart.toISOString(),
+              bucketEndIso,
+              bucketStart.toISOString(),
+              bucketEndIso,
+              "e3group.ai",
+              201,
+            ],
+          ),
+        ];
+      });
+      const planOf = (rows) => {
+        const value = Object.values(rows[0])[0];
+        return typeof value === "string" ? JSON.parse(value) : value;
+      };
+      const summaryIndexes = collectPlanIndexes(planOf(summaryPlanRows));
+      expect(summaryIndexes.has("frame_evidence_revisions_session_idx")).toBe(true);
+      expect([...summaryIndexes].some((name) => name.startsWith("events_"))).toBe(true);
+      // The person-scoped anchor arm must not walk the person-leading reader
+      // index without a time bound (COR-5727).
+      const anchorWindowPlan = findPlanSubplan(
+        planOf(promptPlanRows), "CTE prompt_anchor_window",
+      );
+      expect(anchorWindowPlan).not.toBeNull();
+      expect([...collectPlanIndexes(anchorWindowPlan)]).toEqual([
+        "frame_evidence_revisions_window_idx",
+      ]);
 
       const secondEventRows = await sql.unsafe(
         `insert into telemetry.events (
