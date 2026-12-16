@@ -70,6 +70,12 @@ export class ActivitySessionDeadlineError extends Error {
 
 class StaleSessionReadError extends Error {}
 
+interface ReducerSession {
+  workspaceId: string;
+  sessionId: string;
+  personId: string;
+}
+
 interface PersistedSpan {
   span_key: string;
   started_at: string | null;
@@ -224,7 +230,7 @@ export class PostgresActivityReducer {
       remainingStatementTimeout(options),
     );
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      const events = await this.loadEvents(options);
+      const events = await this.loadEvents(options, session);
       if (events.length === 0) {
         remainingStatementTimeout(options);
         return {
@@ -370,12 +376,13 @@ export class PostgresActivityReducer {
     workspaceId: string,
     sessionId: string,
     statementTimeoutMs?: number,
-  ): Promise<{ personId: string }> {
+  ): Promise<ReducerSession> {
     return await this.transactionRunner(async (tx) => {
       await setStatementTimeout(tx, statementTimeoutMs);
       await tx.unsafe("set local role sherlock_reducer");
       const rows = await tx.unsafe(
-        `select person_id::text as person_id
+        `select workspace_id::text as workspace_id, id::text as session_id,
+                person_id::text as person_id
            from telemetry.sessions
           where workspace_id = $1 and id = $2`,
         [workspaceId, sessionId],
@@ -383,12 +390,17 @@ export class PostgresActivityReducer {
       if (rows.length !== 1) {
         throw new Error(`session ${sessionId} does not exist in workspace`);
       }
-      return { personId: String(rows[0].person_id) };
+      return {
+        workspaceId: String(rows[0].workspace_id),
+        sessionId: String(rows[0].session_id),
+        personId: String(rows[0].person_id),
+      };
     });
   }
 
   private async loadEvents(
     options: ReduceSessionOptions,
+    session: ReducerSession,
   ): Promise<ActivityEvent[]> {
     const result: ActivityEvent[] = [];
     const pageSize = options.eventPageSize ?? 1_000;
@@ -407,8 +419,7 @@ export class PostgresActivityReducer {
         await setStatementTimeout(tx, remainingStatementTimeout(options));
         await tx.unsafe("set local role sherlock_reducer");
         return await tx.unsafe(
-          `select id::text as id, workspace_id::text as workspace_id,
-                  session_id::text as session_id, normalizer_version,
+          `select id::text as id,
                   canonical_scope_key, logical_event_key, source_priority,
                   is_replay, event_kind, event_subtype, phase, actor_role,
                   to_char(occurred_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as occurred_at,
@@ -430,7 +441,12 @@ export class PostgresActivityReducer {
           ],
         );
       });
-      result.push(...page.map(eventFromRow));
+      // The page filters fix these fields. The session lookup supplies canonical UUID text.
+      result.push(
+        ...page.map((row) =>
+          eventFromRow(row, session, options.normalizerVersion)
+        ),
+      );
       if (
         options.maxEventCount !== undefined &&
         result.length > options.maxEventCount
@@ -524,12 +540,16 @@ async function assertExactRevisions(
   }
 }
 
-function eventFromRow(row: Record<string, unknown>): ActivityEvent {
+function eventFromRow(
+  row: Record<string, unknown>,
+  session: ReducerSession,
+  normalizerVersion: string,
+): ActivityEvent {
   return {
     id: BigInt(String(row.id)),
-    workspace_id: String(row.workspace_id),
-    session_id: String(row.session_id),
-    normalizer_version: String(row.normalizer_version),
+    workspace_id: session.workspaceId,
+    session_id: session.sessionId,
+    normalizer_version: normalizerVersion,
     canonical_scope_key: nullableString(row.canonical_scope_key),
     logical_event_key: nullableString(row.logical_event_key),
     source_priority: Number(row.source_priority),
