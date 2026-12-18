@@ -217,7 +217,7 @@ export function frameSourceNormalizerPredicateSql(
 }
 
 export const FRAME_SOURCE_EVENTS_SQL = `
-select e.id::text id, s.person_id::text person_id, e.session_id::text session_id,
+select e.id::text id,
        e.normalizer_version, e.canonical_scope_key, e.logical_event_key,
        e.source_priority, e.event_kind, e.event_subtype,
        e.actor_role stored_actor_role,
@@ -423,7 +423,7 @@ export class PostgresFrameEvidenceProjector {
           await tx.unsafe("set local role sherlock_frame_projector");
           await refreshTransactionTimeout();
           const sessions = await tx.unsafe(
-            `select person_id::text person_id,
+            `select id::text session_id, person_id::text person_id,
                 to_char(date_trunc('milliseconds', started_at)
                   at time zone 'UTC',
                   'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') started_at,
@@ -435,6 +435,10 @@ export class PostgresFrameEvidenceProjector {
           if (sessions.length !== 1) {
             throw new Error("frame projection session missing");
           }
+          const sourceSession = {
+            person_id: String(sessions[0].person_id),
+            session_id: String(sessions[0].session_id),
+          };
           const sessionStartedAt = dateString(sessions[0].started_at);
           const sessionUpdatedAt = String(sessions[0].session_updated_at);
           await refreshTransactionTimeout();
@@ -466,7 +470,10 @@ export class PostgresFrameEvidenceProjector {
             coveredThrough.toISOString(),
             FRAME_PAIRING_NEIGHBORHOOD_SECONDS,
           ]);
-          const sourceEvents = rows.map(sourceEventFromRow);
+          // The scoped session lookup supplies the same canonical UUIDs for every row.
+          const sourceEvents = rows.map((row) =>
+            sourceEventFromRow(row, sourceSession)
+          );
           const desired = canonicalEvidence(
             sourceEvents,
             sessionStartedAt,
@@ -531,7 +538,7 @@ export class PostgresFrameEvidenceProjector {
             [
               options.workspaceId,
               options.sessionId,
-              String(sessions[0].person_id),
+              sourceSession.person_id,
               FRAME_VERSION,
               coveredFrom.toISOString(),
               coveredThrough.toISOString(),
@@ -548,7 +555,7 @@ export class PostgresFrameEvidenceProjector {
               receipt_id: receiptId.toString(),
               workspace_id: options.workspaceId,
               session_id: options.sessionId,
-              person_id: String(sessions[0].person_id),
+              person_id: sourceSession.person_id,
               frame_version: FRAME_VERSION,
               evidence_kind: change.evidence_kind,
               source_event_id: change.source_event_id.toString(),
@@ -1247,11 +1254,14 @@ function compareEvidence(left: EvidenceState, right: EvidenceState): number {
     compareBigint(left.source_event_id, right.source_event_id);
 }
 
-function sourceEventFromRow(row: Record<string, unknown>): SourceEvent {
+function sourceEventFromRow(
+  row: Record<string, unknown>,
+  session: Pick<SourceEvent, "person_id" | "session_id">,
+): SourceEvent {
   return {
     id: BigInt(String(row.id)),
-    person_id: String(row.person_id),
-    session_id: String(row.session_id),
+    person_id: session.person_id,
+    session_id: session.session_id,
     normalizer_version: String(row.normalizer_version),
     canonical_scope_key: nullableString(row.canonical_scope_key),
     logical_event_key: nullableString(row.logical_event_key),

@@ -317,6 +317,8 @@ Deno.test("projector reads only bounded source metadata and never copies content
   assert(!FRAME_SOURCE_EVENTS_SQL.includes("e.content_excerpt,"));
   assert(!FRAME_SOURCE_EVENTS_SQL.includes("storage_path"));
   assert(!FRAME_SOURCE_EVENTS_SQL.includes("record_sha256"));
+  assert(!FRAME_SOURCE_EVENTS_SQL.includes("s.person_id::text"));
+  assert(!FRAME_SOURCE_EVENTS_SQL.includes("e.session_id::text"));
   assert(FRAME_SOURCE_EVENTS_SQL.includes("e.id <= $3"));
   assert(FRAME_SOURCE_EVENTS_SQL.includes("analytics.normalizer_cutovers"));
   assert(
