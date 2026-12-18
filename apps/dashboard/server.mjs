@@ -208,7 +208,8 @@ const server = createServer(async (request, response) => {
     return;
   }
 
-  if (url.pathname === "/healthz") {
+  // Cloud Run reserves paths ending in "z" on its public URLs, so /health is the same check.
+  if (url.pathname === "/healthz" || url.pathname === "/health") {
     const invalid = configurationStatus();
     const receipt = invalid ?? cache.readiness();
     sendJson(response, receipt.status === "ok" ? 200 : 503, receipt);
