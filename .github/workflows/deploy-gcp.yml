@@ -1,0 +1,94 @@
+name: Deploy to GCP
+
+# Ships main to GCP project e3-sherlock (us-east4): the dashboard and MCP
+# (Cloud Run service sherlock-dashboard, behind bonaparte.e3g.ai) and the
+# telemetry worker (Cloud Run worker pool sherlock-telemetry-processor).
+# See docs/gcp-hosting.md.
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      worker:
+        description: Also redeploy the telemetry worker
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-gcp
+  cancel-in-progress: false
+
+env:
+  PROJECT: e3-sherlock
+  REGION: us-east4
+  REGISTRY: us-east4-docker.pkg.dev/e3-sherlock/sherlock
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # The worker rebuilds only for the paths Railway's watchPatterns listed.
+      - name: Decide whether the worker ships
+        id: changes
+        env:
+          EVENT: ${{ github.event_name }}
+          FORCE_WORKER: ${{ inputs.worker }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          worker=false
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            worker="$FORCE_WORKER"
+          elif ! changed=$(git diff --name-only "$BEFORE" "$GITHUB_SHA" 2>/dev/null); then
+            worker=true
+          elif printf '%s\n' "$changed" | grep -qE '^(workers/telemetry-processor/|supabase/functions/sherlock-rollout-ingest/|supabase/functions/sherlock-activity-reducer/|packages/frame-evidence/|\.dockerignore$)'; then
+            worker=true
+          fi
+          echo "worker=$worker" >> "$GITHUB_OUTPUT"
+          echo "Worker ships: $worker"
+
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Log in to Artifact Registry
+        run: gcloud auth configure-docker us-east4-docker.pkg.dev --quiet
+
+      - name: Deploy the dashboard
+        run: |
+          image="$REGISTRY/dashboard:${GITHUB_SHA::12}"
+          docker build -t "$image" apps/dashboard
+          docker push "$image"
+          gcloud run deploy sherlock-dashboard --project="$PROJECT" --region="$REGION" --image="$image" --quiet
+
+      - name: Verify the dashboard
+        run: |
+          url=$(gcloud run services describe sherlock-dashboard --project="$PROJECT" --region="$REGION" --format='value(status.url)')
+          for attempt in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' -m 15 "$url/health" || true)
+            echo "attempt $attempt: /health $code"
+            [ "$code" = "200" ] && exit 0
+            sleep 10
+          done
+          exit 1
+
+      - name: Deploy the worker
+        if: steps.changes.outputs.worker == 'true'
+        run: |
+          image="$REGISTRY/telemetry-processor:${GITHUB_SHA::12}"
+          docker build -f workers/telemetry-processor/Dockerfile -t "$image" .
+          docker push "$image"
+          gcloud run worker-pools deploy sherlock-telemetry-processor --project="$PROJECT" --region="$REGION" --image="$image" --quiet

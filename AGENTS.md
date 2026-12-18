@@ -15,8 +15,8 @@ it to the dashboard and to the `sherlock__*` tools in Cosmos. Sesh syncs from it
 | `plugins/sherlock`, `plugins/sherlock-claude-code` | Codex and Claude Code hooks that feed the collector |
 | `supabase/functions/` | Edge Functions `sherlock-rollout-ingest` and `sherlock-collector-activity`. `sherlock-activity-reducer` is library code the worker imports, not a function |
 | `supabase/migrations/` | Schema history |
-| `workers/telemetry-processor/` | The queue worker (Railway, built from the root `railway.toml`) |
-| `apps/dashboard/` | Dashboard and the Sherlock MCP at `/mcp` (Railway, its own `railway.json`) |
+| `workers/telemetry-processor/` | The queue worker (GCP Cloud Run worker pool `sherlock-telemetry-processor`, [docs/gcp-hosting.md](docs/gcp-hosting.md)) |
+| `apps/dashboard/` | Dashboard and the Sherlock MCP at `/mcp` (E3: GCP Cloud Run `sherlock-dashboard` behind `bonaparte.e3g.ai`; Sixty Four: Railway) |
 | `tests/` | Collector tests (`tests/collector`) and an end-to-end dashboard check (`tests/end-to-end`) |
 
 ## Rules for every task
@@ -35,10 +35,11 @@ it to the dashboard and to the `sherlock__*` tools in Cosmos. Sesh syncs from it
 - **Deploy Edge Functions one at a time, by name** (`deploy` skill). A bare
   `supabase functions deploy` replaced `sherlock-rollout-ingest` with an
   unrecorded version on Nov 4.
-- **Every merge to `main` redeploys both dashboards** (`codeactivity-dashboard`,
-  `sixtyfour-dashboard`), which serve the `sherlock__*` MCP, even for docs-only
-  changes. Merge when a short MCP restart is acceptable. The worker rebuilds only
-  for paths in `railway.toml` `watchPatterns`.
+- **Every merge to `main` redeploys the dashboards** (GCP `sherlock-dashboard`
+  through `.github/workflows/deploy-gcp.yml`, Railway `sixtyfour-dashboard`, and
+  Railway `codeactivity-dashboard` while it still runs), which serve the
+  `sherlock__*` MCP, even for docs-only changes. Merge when a short MCP restart is
+  acceptable. The worker rebuilds only for its paths in `deploy-gcp.yml`.
 - **Quiet hours on the shared database** (E3 rule after the Nov 4 ingest outage):
   no index builds or large scans between 03:00 and 19:00 UTC. Hand-run queries use a 1-day window, indexed columns,
   `LIMIT` and a short `statement_timeout`.

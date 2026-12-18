@@ -39,17 +39,18 @@ its fix: `docs/dashboard-queue-recovery.md`.
 2. **Failed jobs:** list them with `last_error_code`, `last_error` and
    `attempt_count` (query in `docs/telemetry-processing.md`; add `limit 50`). Group by error code
    before acting. Jobs requeued dozens of times are a cause, not a symptom.
-3. **Worker health** in the Railway logs of `telemetry-processor`:
+3. **Worker health** in the logs of GCP worker pool `sherlock-telemetry-processor`
+   (`gcloud beta run worker-pools logs read sherlock-telemetry-processor --project=e3-sherlock --region=us-east4`):
    - `worker_progress_stalled`: a control query was wedged for 60 s and the worker exited on purpose.
    - PostgreSQL `53300` or `EMAX*`: the capacity circuit opened.
    - Statement timeouts for `sherlock_worker_login`.
-   - Railway can show `SUCCESS` while the worker makes no progress, so trust the queue numbers.
+   - Cloud Run can show the worker as ready while it makes no progress, so trust the queue numbers.
 4. **Database pressure:** stale planner statistics on the large tables and missing
    indexes were the 2026-10-14 root cause. The fix there was refreshing statistics
    and a targeted index, done as a migration in the allowed window (`db-migration` skill).
 5. **Recover**, with a yes: retry one reviewed failed job with the guarded `update`
    in `docs/telemetry-processing.md` (it keeps the error history). Or restart
-   the worker through a Railway redeploy of its running deployment, after the
+   the worker by running `deploy-gcp.yml` with `worker: true`, after the
    connection check.
 
 ## Report
