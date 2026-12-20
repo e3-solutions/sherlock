@@ -46,6 +46,22 @@ objects.
   events seconds apart on opposite sides of a bucket boundary can credit twenty
   minutes. Silent work between observed events is not counted. This is a coarse
   presence estimate, not measured attention, continuous work, or CPU runtime.
+  The rail also shows estimated session time for the same window. It adds ten
+  minutes per session counted in the Agent, Subagent, and Unclassified stacks in
+  each bucket. For example, three observed sessions in one bucket contribute
+  ten minutes of active time and thirty minutes of session time. The estimate
+  can exceed 24 hours. Its ten-minute resolution leaves exact overlap and
+  execution duration unknown.
+  Hovering a person's row opens their rolling 24-hour breakdown. The session
+  time control also opens it with keyboard focus or touch. Hovering the chart
+  adds the current bucket's counts to the same card. The card highlights total
+  observed active hours and plots occupied minutes by hour in local time. The breakdown
+  splits active time into buckets with one or multiple observed sessions and
+  splits estimated session time by the three roles.
+  The Mostly solo tag requires one non-automated Agent and zero other sessions
+  in at least four of the last six completed buckets, with a peak of at most
+  two observed sessions. Daily reports count solo-agent minutes across the
+  entire UTC day using the same per-bucket rule.
 - UUIDv7 `native_item_id` values provide the original creation timestamp for
   response items copied into a later rollout. Envelope timestamps remain the
   fallback for event types without a stable native item ID. Canonical activity
@@ -169,10 +185,15 @@ objects.
 - Initial page load makes one `GET /api/flame` request and renders the complete
   144-bucket timeline as a single view. The graph never shrinks to a different
   preview window while the full aggregate is loading. People can be ranked in
-  the browser by active time, peak observed sessions in one bucket, canonical
-  prompt count, or distinct worker Subagent sessions. Ranking creates a product
+  the browser by observed active hours, work volume (estimated session time), peak
+  observed sessions in one bucket, canonical prompt count, or distinct worker
+  Subagent sessions. Ranking creates a product
   view over the adapted payload; it does not mutate the roster or source telemetry.
-  Active time is selected by default, and Name restores the source roster order.
+  The Rank by dropdown reorders the current timeline in place. Work volume is
+  selected by default. It ranks by the area under the uncapped
+  activity curve, the sum of session counts across buckets multiplied by ten
+  minutes. Equal work volume ranks by observed active time, then roster order.
+  Name restores the source roster order.
 
 ## Initial-load cache
 
@@ -361,6 +382,63 @@ database running, set `SHERLOCK_TEST_DATABASE_URL` and run pnpm test:postgres to
 execute the dashboard SQL and transaction-isolation/cancellation fixtures. These
 local tests do not replace an actual transaction-pool overlap and cancellation
 probe before a pooling configuration change.
+
+## Daily history
+
+Set `SHERLOCK_DAILY_REPORT_DIR` to a persistent directory on a development
+instance with its test database configured. This enables the recorder, the
+`/history` view, and the read-only `/api/daily-reports` endpoint. The server
+binds to loopback while the archive is configured. Each UTC day is eligible
+at 00:15 UTC the following day. The recorder checks on startup and every five
+minutes, resumes gaps after the first recorded date, and atomically stores
+one JSON file per date in the workspace's directory.
+
+Reports include per-person active minutes, minutes in buckets with multiple
+observed sessions, estimated session minutes by role, and prompt counts.
+History column headers explain each metric on hover, focus, or click.
+History compares totals with the previous calendar day when both reports
+exist. Archived reports reflect the evidence available at capture. The stored
+fields exclude prompt content, transcript excerpts, and snapshot tokens.
+
+For a development preview with real data, set `SHERLOCK_DAILY_MIRROR=bonaparte`
+with `SHERLOCK_DAILY_REPORT_DIR`. The loopback server then fetches the public
+production timeline aggregate on startup and hourly. It stores a compact
+rolling snapshot and separate UTC-day reports in the `bonaparte-mirror` archive.
+Overlapping reads fill the midnight boundary. Days show their captured bucket
+count, and prior-day comparisons require two full windows. Dates older than
+the source's rolling window require a separate aggregate backfill. This mode
+uses the timeline API and works without a database URL.
+
+### Daily Slack ranking
+
+Choose **Solo-agent time** in History to see the digest order. Bonaparte ranks
+the entire roster by solo-agent minutes, then session time and active time.
+The service checks the previous UTC date after 00:15 UTC and posts when all
+144 buckets are archived. The message includes the date, a Slack mention, and
+each person’s solo-agent time, active time, session time, and peak sessions.
+
+To enable delivery in either archive mode, configure
+`SHERLOCK_DAILY_SLACK_WEBHOOK_URL` for the approved channel and
+`SHERLOCK_DAILY_SLACK_MENTION_ID` for the person to notify. Keep the webhook
+in runtime secret storage. The archive records a delivery claim and a receipt
+per date. A confirmed Slack rejection releases the claim for retry. An
+uncertain send retains the claim for reconciliation before another attempt.
+Hosted history needs durable storage and authenticated access to the archive.
+
+`scripts/daily-agent-digest.mjs` exposes the same digest and delivery claim
+for a ChatGPT automation using the mirror archive. Use `claim` before posting
+and `ack` after Slack confirms; use `release` only after verifying that no
+message was posted.
+
+The loopback mirror can import operator-provided, per-person token snapshots
+from Sherlock's authenticated `query_usage` tool. Set
+`SHERLOCK_LOCAL_USAGE_FILE` to a JSON map keyed by `live` or UTC date.
+Each snapshot has `start` and `end` timestamps and a `people` map keyed by
+Sherlock person ID, with each value holding `knownTokens` and a `partial`
+flag for unknown total-token arithmetic. Live and History display the
+snapshot's own window. The selector ranks accepted token contributions and
+places missing values last. Imports are point-in-time reads and the mirror
+continues to collect timeline data on its own schedule.
 
 ## Railway deployment
 

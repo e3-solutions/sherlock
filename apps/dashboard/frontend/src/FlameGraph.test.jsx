@@ -3,11 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import FlameGraph, {
   BucketCursor,
-  BucketTooltip,
+  BucketSummary,
   capActivityForDisplay,
   getAvailableChartWidth,
   getBucketCenterX,
-  getBucketTooltipPlacement,
   formatActiveTime,
   getActivityDisplayScale,
   rankPeople,
@@ -160,12 +159,13 @@ describe("rankPeople", () => {
     },
     {
       id: "gamma", activeSeconds: 1_800, total: [2, 0, 0],
-      buckets: [bucket(2, 1), bucket(2, 0)],
+      buckets: [bucket(2, 1), bucket(1, 0), bucket(1, 0)],
     },
   ];
 
   it.each([
     ["active-time", ["gamma", "alpha", "beta"]],
+    ["work-volume", ["beta", "gamma", "alpha"]],
     ["peak-sessions", ["beta", "alpha", "gamma"]],
     ["prompts", ["beta", "alpha", "gamma"]],
     ["subagents", ["beta", "alpha", "gamma"]],
@@ -178,6 +178,16 @@ describe("rankPeople", () => {
     expect(rankPeople([people[0], people[2]], "subagents").map(({ id }) => id))
       .toEqual(["alpha", "gamma"]);
     expect(people.map(({ id }) => id)).toEqual(["alpha", "beta", "gamma"]);
+  });
+
+  it("ranks measured token counts ahead of zero and unavailable usage", () => {
+    const sample = [
+      people[0],
+      { ...people[1], observedTokens: { knownTokens: 0, partial: false } },
+      { ...people[2], observedTokens: { knownTokens: 2100, partial: true } },
+    ];
+    expect(rankPeople(sample, "observed-tokens").map(({ id }) => id))
+      .toEqual(["gamma", "beta", "alpha"]);
   });
 });
 
@@ -398,7 +408,7 @@ describe("FlameGraph", () => {
     const names = () => [...container.querySelectorAll(".flame-person h2")]
       .map((heading) => heading.textContent);
 
-    expect(names()).toEqual(["Ada Lovelace", "Subagent Leader", "Prompt Leader", "Zero Activity"]);
+    expect(names()).toEqual(["Subagent Leader", "Ada Lovelace", "Prompt Leader", "Zero Activity"]);
 
     view.rerender(<FlameGraph data={data} chartWidth={1008} rankBy="prompts" />);
     expect(names()[0]).toBe("Prompt Leader");
@@ -472,7 +482,7 @@ describe("FlameGraph", () => {
     expect(screen.queryByLabelText("Ada Lovelace totals")).not.toBeInTheDocument();
   });
 
-  it("shows each person's compact active time beneath their name", () => {
+  it("shows occupied time and session time beneath each person's name", () => {
     const { container } = render(<FlameGraph data={model()} chartWidth={1008} />);
     const rails = container.querySelectorAll(".flame-person-rail");
 
@@ -481,11 +491,57 @@ describe("FlameGraph", () => {
     expect(within(rails[0]).getByLabelText(
       "20 minutes active in the last 24 hours",
     )).toHaveTextContent("20m active");
+    expect(within(rails[0]).getByRole("button", { name: /Daily activity for Ada Lovelace.*50m estimated session time/ }))
+      .toHaveTextContent("≈50m session time");
     expect(within(rails[1]).getByRole("heading", { name: "Zero Activity" }))
       .toBeInTheDocument();
     expect(within(rails[1]).getByLabelText(
       "0 minutes active in the last 24 hours",
     )).toHaveTextContent("0m active");
+    expect(within(rails[1]).getByRole("button", { name: /Daily activity for Zero Activity.*0m estimated session time/ }))
+      .toHaveTextContent("≈0m session time");
+  });
+
+  it("moves the daily activity card between hovered rows without a click", () => {
+    const { container } = render(<FlameGraph data={model()} chartWidth={1008} />);
+    const [adaRow, zeroRow] = container.querySelectorAll(".flame-person");
+    const toggle = screen.getByRole("button", { name: /Daily activity for Ada Lovelace/ });
+    const breakdownName = "Daily activity breakdown for Ada Lovelace";
+    expect(screen.queryByRole("region", { name: breakdownName })).not.toBeInTheDocument();
+
+    fireEvent.pointerEnter(adaRow, { pointerType: "mouse" });
+    const breakdown = within(screen.getByRole("region", { name: breakdownName }));
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(breakdown.getByText("Last 24 hours")).toBeVisible();
+    expect(breakdown.getByRole("heading", { name: "Observed active hours" }).nextElementSibling)
+      .toHaveTextContent("20m");
+    const hourly = breakdown.getByRole("img", { name: "Hourly active minutes, with activity in 2 of 24 hourly blocks" });
+    expect(hourly.children).toHaveLength(24);
+    expect(hourly.children[0].firstElementChild.style.height).toBe(`${1 / 6 * 100}%`);
+    expect(hourly.children[12].firstElementChild.style.height).toBe("0%");
+    expect(breakdown.getByText("One observed session per bucket").nextElementSibling).toHaveTextContent("10m");
+    expect(breakdown.getByText("Multiple observed sessions per bucket").nextElementSibling).toHaveTextContent("10m");
+    expect(breakdown.getByRole("heading", { name: "≈50m session time" })).toBeInTheDocument();
+    expect(breakdown.getByText("Agent", { exact: true }).nextElementSibling).toHaveTextContent("30m");
+    expect(breakdown.getByText("Subagent", { exact: true }).nextElementSibling).toHaveTextContent("10m");
+    expect(breakdown.getByText("Unclassified", { exact: true }).nextElementSibling).toHaveTextContent("10m");
+
+    fireEvent.pointerEnter(zeroRow, { pointerType: "mouse" });
+    fireEvent.pointerLeave(adaRow, { pointerType: "mouse" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("region", { name: breakdownName })).not.toBeInTheDocument();
+    const zero = screen.getByRole("region", { name: "Daily activity breakdown for Zero Activity" });
+    expect(within(zero).getByRole("heading", { name: "Observed active hours" }).nextElementSibling)
+      .toHaveTextContent("0m");
+    expect(container).not.toContainElement(zero);
+
+    fireEvent.pointerLeave(zeroRow, { pointerType: "mouse" });
+    expect(screen.queryByRole("region", { name: "Daily activity breakdown for Zero Activity" })).not.toBeInTheDocument();
+
+    fireEvent.focus(toggle);
+    expect(screen.getByRole("region", { name: breakdownName })).toBeInTheDocument();
+    fireEvent.keyDown(toggle, { key: "Escape" });
+    expect(screen.queryByRole("region", { name: breakdownName })).not.toBeInTheDocument();
   });
 
   it("uses distinct solid role colors", () => {
@@ -536,20 +592,12 @@ describe("FlameGraph", () => {
   it("provides exact local interval and counts in tooltip content", () => {
     const point = model().people[0].buckets[0];
     render(
-      <BucketTooltip
-        active
-        personName="Ada Lovelace"
-        payload={[{ payload: point }]}
-      />,
+      <BucketSummary point={point} />,
     );
 
     const tooltip = screen.getByRole("status");
-    expect(tooltip).toHaveTextContent("Ada Lovelace");
     expect(tooltip).toHaveTextContent("4 observed sessions");
-    expect(tooltip).toHaveTextContent("Agent 2");
-    expect(tooltip).toHaveTextContent("Subagent 1");
-    expect(tooltip).toHaveTextContent("Unclassified 1");
-    expect(tooltip).toHaveTextContent("Prompts 3");
+    expect(within(tooltip).getByText("Prompts").nextElementSibling).toHaveTextContent("3");
     expect(tooltip.querySelector("time")).toHaveAttribute(
       "datetime",
       new Date(point.startMs).toISOString(),
@@ -560,72 +608,11 @@ describe("FlameGraph", () => {
     const point = capActivityForDisplay({
       ...model().people[0].buckets[0], activity: 800, agent: 200, subagent: 600,
     }, 8);
-    render(<BucketTooltip active personName="Ada Lovelace" payload={[{ payload: point }]} />);
+    render(<BucketSummary point={point} />);
 
     const tooltip = screen.getByRole("status");
     expect(tooltip).toHaveTextContent("800 observed sessions");
     expect(tooltip).toHaveTextContent("Bar shortened to fit scale");
-    expect(tooltip).toHaveAttribute("aria-label", expect.stringContaining("bar shortened to fit scale"));
-  });
-
-  it("anchors the tooltip to the same indexed bucket center as the hover guide", () => {
-    vi.stubGlobal("innerWidth", 2_000);
-    vi.stubGlobal("innerHeight", 1_000);
-    const point = model().people[0].buckets[72];
-    const laneRef = {
-      current: {
-        getBoundingClientRect: () => ({
-          bottom: 182,
-          height: 82,
-          left: 100,
-          right: 1108,
-          top: 100,
-          width: 1008,
-          x: 100,
-          y: 100,
-          toJSON: () => ({}),
-        }),
-      },
-    };
-    render(
-      <BucketTooltip
-        active
-        coordinate={{ x: 3.5 }}
-        laneRef={laneRef}
-        personName="Ada Lovelace"
-        payload={[{ payload: point }]}
-      />,
-    );
-
-    expect(screen.getByRole("status")).toHaveStyle({ left: "590px" });
-  });
-
-  it("places the first bucket tooltip inside the top-left viewport edges", () => {
-    const placement = getBucketTooltipPlacement({
-      anchor: { x: 4, y: 4 },
-      tooltip: { width: 180, height: 104 },
-      viewport: { width: 320, height: 240 },
-    });
-
-    expect(placement).toMatchObject({ horizontal: "right", vertical: "below" });
-    expect(placement.left).toBeGreaterThanOrEqual(8);
-    expect(placement.top).toBeGreaterThanOrEqual(8);
-    expect(placement.left + 180).toBeLessThanOrEqual(312);
-    expect(placement.top + 104).toBeLessThanOrEqual(232);
-  });
-
-  it("flips the last bucket tooltip inside the bottom-right viewport edges", () => {
-    const placement = getBucketTooltipPlacement({
-      anchor: { x: 316, y: 236 },
-      tooltip: { width: 180, height: 104 },
-      viewport: { width: 320, height: 240 },
-    });
-
-    expect(placement).toMatchObject({ horizontal: "left", vertical: "above" });
-    expect(placement.left).toBeGreaterThanOrEqual(8);
-    expect(placement.top).toBeGreaterThanOrEqual(8);
-    expect(placement.left + 180).toBeLessThanOrEqual(312);
-    expect(placement.top + 104).toBeLessThanOrEqual(232);
   });
 
   it("exposes the first bucket tooltip on keyboard focus and moves by bucket", async () => {
@@ -634,18 +621,18 @@ describe("FlameGraph", () => {
 
     fireEvent.focus(adaChart);
     await waitFor(() => {
-      expect(document.querySelector(".flame-tooltip")).toHaveTextContent("4 observed sessions");
+      expect(document.querySelector(".flame-bucket-summary")).toHaveTextContent("4 observed sessions");
     });
 
     fireEvent.keyDown(adaChart, { key: "ArrowRight" });
     await waitFor(() => {
-      expect(document.querySelector(".flame-tooltip")).toHaveTextContent("0 observed sessions");
-      expect(document.querySelector(".flame-tooltip")).toHaveTextContent("Prompts 0");
+      expect(document.querySelector(".flame-bucket-summary")).toHaveTextContent("0 observed sessions");
+      expect(within(screen.getByRole("status")).getByText("Prompts").nextElementSibling).toHaveTextContent("0");
     });
 
     fireEvent.blur(adaChart);
     await waitFor(() => {
-      expect(document.querySelector(".flame-tooltip")).not.toBeInTheDocument();
+      expect(document.querySelector(".flame-bucket-summary")).not.toBeInTheDocument();
     });
   });
 
@@ -693,15 +680,15 @@ describe("FlameGraph", () => {
     fireEvent.mouseEnter(lane);
     fireEvent.mouseMove(wrapper, { clientX: 3, clientY: 34 });
     await waitFor(() => {
-      expect(document.querySelector(".flame-tooltip")).toHaveTextContent("4 observed sessions");
-      expect(document.querySelector(".flame-tooltip")).toHaveTextContent("Prompts 3");
+      expect(document.querySelector(".flame-bucket-summary")).toHaveTextContent("4 observed sessions");
+      expect(within(screen.getByRole("status")).getByText("Prompts").nextElementSibling).toHaveTextContent("3");
     });
     expect(container.querySelector(".flame-bucket-hover")).toHaveAttribute("x1", "3.5");
 
     fireEvent.mouseMove(wrapper, { clientX: 1005, clientY: 41 });
     await waitFor(() => {
-      expect(document.querySelector(".flame-tooltip")).toHaveTextContent("1 observed session");
-      expect(document.querySelector(".flame-tooltip")).toHaveTextContent("Prompts 0");
+      expect(document.querySelector(".flame-bucket-summary")).toHaveTextContent("1 observed session");
+      expect(within(screen.getByRole("status")).getByText("Prompts").nextElementSibling).toHaveTextContent("0");
     });
     expect(container.querySelector(".flame-bucket-hover")).toHaveAttribute("x1", "1004.5");
     expect(scroller.scrollLeft).toBe(37);
@@ -734,7 +721,11 @@ describe("FlameGraph", () => {
     fireEvent.mouseMove(wrappers[0], { clientX: 3, clientY: 34 });
     await waitFor(() => {
       expect(screen.getAllByRole("status")).toHaveLength(1);
-      expect(screen.getByRole("status")).toHaveTextContent("Ada Lovelace");
+      expect(screen.getByRole("region", { name: "Daily activity breakdown for Ada Lovelace" })).toContainElement(screen.getByRole("status"));
+      expect(document.querySelectorAll(".flame-daily-activity")).toHaveLength(1);
+      const roleTable = within(screen.getByRole("table", { name: "Activity by session role" }));
+      const agent = within(roleTable.getByRole("row", { name: "Agent 2 30m" }));
+      expect(agent.getAllByRole("cell").map((cell) => cell.textContent)).toEqual(["2", "30m"]);
     });
 
     fireEvent.mouseLeave(lanes[0]);
@@ -742,7 +733,8 @@ describe("FlameGraph", () => {
     fireEvent.mouseMove(wrappers[1], { clientX: 3, clientY: 34 });
     await waitFor(() => {
       expect(screen.getAllByRole("status")).toHaveLength(1);
-      expect(screen.getByRole("status")).toHaveTextContent("Zero Activity");
+      expect(screen.getByRole("region", { name: "Daily activity breakdown for Zero Activity" })).toContainElement(screen.getByRole("status"));
+      expect(screen.queryByRole("region", { name: "Daily activity breakdown for Ada Lovelace" })).not.toBeInTheDocument();
     });
 
     fireEvent.mouseLeave(lanes[1]);
@@ -1174,8 +1166,8 @@ describe("recovered timing evidence",()=>{
 
 it("labels automated activity in the tooltip without claiming human prompts", () => {
   const point = { ...model().people[0].buckets[0], prompts: 0, automatedRuns: 2 };
-  render(<BucketTooltip active personName="Ada Lovelace" payload={[{ payload: point }]} />);
-  expect(screen.getByRole("status")).toHaveTextContent("Automated runs 2");
-  expect(screen.getByRole("status")).toHaveTextContent("Prompts 0");
+  render(<BucketSummary point={point} />);
+  expect(within(screen.getByRole("status")).getByText("Automated runs").nextElementSibling).toHaveTextContent("2");
+  expect(within(screen.getByRole("status")).getByText("Prompts").nextElementSibling).toHaveTextContent("0");
   expect(screen.getByRole("status")).toHaveTextContent("4 observed sessions");
 });

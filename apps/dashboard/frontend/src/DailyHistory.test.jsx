@@ -1,0 +1,69 @@
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { expect, it, vi } from "vitest";
+import DailyHistory from "./DailyHistory.jsx";
+
+it("explains the difference between occupied minutes and session-minutes", async () => {
+  const date = "2026-12-19";
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
+    ok: true,
+    json: async () => ({
+      dates: [date],
+      report: { date, totals: { activePeople: 0, activeMinutes: 0, sessionMinutes: 0, prompts: 0 }, people: [] },
+    }),
+  }));
+  try {
+    render(<DailyHistory />);
+    const active = await screen.findByRole("button", { name: "Observed active time" });
+    const multiple = screen.getByRole("button", { name: "Multi-session time" });
+    const session = screen.getByRole("button", { name: "Estimated session time" });
+    expect(screen.getByText("Subset of active time")).toBeVisible();
+
+    fireEvent.mouseEnter(multiple);
+    expect(screen.getByText(/Those minutes are already included in observed active time/, {
+      selector: "#daily-column-help p",
+    })).toBeVisible();
+
+    fireEvent.focus(active);
+    expect(screen.getByText(/at least one observed session/, { selector: "#daily-column-help p" })).toBeVisible();
+
+    fireEvent.click(session);
+    expect(screen.getByText(/Three sessions in one bucket contribute 30 session-minutes/, {
+      selector: "#daily-column-help p",
+    })).toBeVisible();
+    expect(session).toHaveAccessibleDescription(/per observed session/);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("ranks a daily report by observed tokens and keeps missing counts visible", async () => {
+  const date = "2026-12-19";
+  const person = (id, name, sessionMinutes) => ({
+    id, name, sessionMinutes, activeMinutes: 20, multipleSessionMinutes: 0, prompts: 0,
+    sessionMinutesByRole: { agent: sessionMinutes, subagent: 0, unclassified: 0 },
+  });
+  const report = {
+    date,
+    totals: { activePeople: 2, activeMinutes: 40, sessionMinutes: 60, prompts: 0 },
+    people: [person("first", "First", 40), person("second", "Second", 20)],
+  };
+  vi.stubGlobal("fetch", vi.fn(async (url) => ({
+    ok: true,
+    json: async () => url.startsWith("/api/local-token-usage") ? {
+      start: `${date}T00:00:00Z`,
+      end: `${date}T10:30:00Z`,
+      people: { second: { knownTokens: 1200, partial: true } },
+    } : { dates: [date], report },
+  })));
+  try {
+    render(<DailyHistory />);
+    const rank = await screen.findByLabelText("Rank by");
+    fireEvent.change(rank, { target: { value: "observedTokens" } });
+    expect(await screen.findByText("1,200 (partial)")).toBeVisible();
+    const rows = within(screen.getByRole("table")).getAllByRole("row");
+    expect(rows[1]).toHaveTextContent("Second");
+    expect(rows[2]).toHaveTextContent("Unavailable");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

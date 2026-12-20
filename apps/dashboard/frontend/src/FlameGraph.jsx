@@ -1,4 +1,7 @@
 import { overviewMatchesEvidence } from "../../src/shared/frame-overview.js";
+import { assessSingleAgentHour, describeSingleAgentHour } from "../../src/shared/single-agent-window.js";
+import { formatObservedTokens } from "./observed-tokens.js";
+import { createPortal } from "react-dom";
 import {
   memo,
   useCallback,
@@ -32,20 +35,18 @@ import {
 const LANE_HEIGHT = 82;
 const MIN_PROMPT_STEM_LENGTH = 8;
 const MAX_PROMPT_STEM_LENGTH = 17;
-const TOOLTIP_EDGE_PADDING = 8;
-const TOOLTIP_GAP = 10;
-const TOOLTIP_ARROW_CENTER_OFFSET = 17.5;
-const DEFAULT_TOOLTIP_SIZE = { width: 224, height: 136 };
 
 export const PERSON_RANK_OPTIONS = [
   { value: "roster", label: "Name" },
-  { value: "active-time", label: "Active time" },
+  { value: "active-time", label: "Observed active hours" },
+  { value: "work-volume", label: "Work volume" },
+  { value: "observed-tokens", label: "Observed tokens" },
   { value: "peak-sessions", label: "Peak sessions" },
   { value: "prompts", label: "Prompts" },
   { value: "subagents", label: "Subagents" },
 ];
 
-export const DEFAULT_PERSON_RANK = "active-time";
+export const DEFAULT_PERSON_RANK = "work-volume";
 
 const timeFormatter = new Intl.DateTimeFormat(undefined, {
   hour: "numeric",
@@ -64,8 +65,14 @@ function formatPromptCount(value) {
   return `${value} ${value === 1 ? "prompt" : "prompts"}`;
 }
 
+function sessionTimeSeconds({ buckets }) {
+  return buckets.reduce((sum, bucket) => sum + bucket.activity, 0) * (BUCKET_MS / 1000);
+}
+
 function personRankValue(person, rankBy) {
   if (rankBy === "active-time") return person.activeSeconds;
+  if (rankBy === "work-volume") return sessionTimeSeconds(person);
+  if (rankBy === "observed-tokens") return person.observedTokens?.knownTokens ?? -1;
   if (rankBy === "peak-sessions") {
     return person.buckets.reduce(
       (peak, bucket) => Math.max(peak, bucket.activity),
@@ -84,7 +91,11 @@ export function rankPeople(people, rankBy) {
   if (rankBy === "roster") return people;
   return people
     .map((person, index) => ({ person, index, value: personRankValue(person, rankBy) }))
-    .sort((left, right) => right.value - left.value || left.index - right.index)
+    .sort((left, right) => (
+      right.value - left.value ||
+      (rankBy === "work-volume" ? right.person.activeSeconds - left.person.activeSeconds : 0) ||
+      left.index - right.index
+    ))
     .map(({ person }) => person);
 }
 
@@ -160,16 +171,20 @@ function needsTimelineRefresh(reason) {
     reason === "flame_evidence_mismatch";
 }
 
-export function formatActiveTime(seconds) {
-  if (seconds === 0) return "0m active";
-  if (seconds < 60) return "<1m active";
+function formatDuration(seconds) {
+  if (seconds === 0) return "0m";
+  if (seconds < 60) return "<1m";
 
   const minutes = Math.floor(seconds / 60);
   const hours = Math.floor(minutes / 60);
   const remainingMinutes = minutes % 60;
-  if (hours === 0) return `${minutes}m active`;
-  if (remainingMinutes === 0) return `${hours}h active`;
-  return `${hours}h ${remainingMinutes}m active`;
+  if (hours === 0) return `${minutes}m`;
+  if (remainingMinutes === 0) return `${hours}h`;
+  return `${hours}h ${remainingMinutes}m`;
+}
+
+export function formatActiveTime(seconds) {
+  return `${formatDuration(seconds)} active`;
 }
 
 function formatWindowDuration(windowMinutes) {
@@ -200,128 +215,37 @@ function clamp(value, minimum, maximum) {
   return Math.min(Math.max(value, minimum), Math.max(minimum, maximum));
 }
 
-export function getBucketTooltipPlacement({
-  anchor,
-  tooltip,
-  viewport,
-  gap = TOOLTIP_GAP,
-  padding = TOOLTIP_EDGE_PADDING,
-}) {
-  const maxLeft = Math.max(padding, viewport.width - padding - tooltip.width);
-  const maxTop = Math.max(padding, viewport.height - padding - tooltip.height);
-  const right = anchor.x - TOOLTIP_ARROW_CENTER_OFFSET;
-  const left = anchor.x - tooltip.width + TOOLTIP_ARROW_CENTER_OFFSET;
-  const above = anchor.y - gap - tooltip.height;
-  const below = anchor.y + gap;
-
-  let horizontal = "right";
-  let resolvedLeft = right;
-  if (right + tooltip.width > viewport.width - padding) {
-    if (left >= padding) {
-      horizontal = "left";
-      resolvedLeft = left;
-    } else {
-      horizontal = "center";
-      resolvedLeft = anchor.x - tooltip.width / 2;
-    }
-  }
-
-  let vertical = "above";
-  let resolvedTop = above;
-  if (above < padding) {
-    if (below + tooltip.height <= viewport.height - padding) {
-      vertical = "below";
-      resolvedTop = below;
-    } else {
-      vertical = "center";
-      resolvedTop = anchor.y - tooltip.height / 2;
-    }
-  }
-
-  return {
-    horizontal,
-    vertical,
-    left: clamp(resolvedLeft, padding, maxLeft),
-    top: clamp(resolvedTop, padding, maxTop),
-  };
-}
-
 export function getBucketCenterX(index, chartWidth, bucketCount = BUCKET_COUNT) {
   const boundedIndex = clamp(index, 0, bucketCount - 1);
   return ((boundedIndex + 0.5) / bucketCount) * chartWidth;
 }
 
-export function BucketTooltip({ active, bucketCount = BUCKET_COUNT, laneRef, payload, personName }) {
-  const tooltipRef = useRef(null);
-  const [tooltipSize, setTooltipSize] = useState(DEFAULT_TOOLTIP_SIZE);
-  const [, reposition] = useState(0);
-  const point = payload?.find((entry) => entry?.payload)?.payload;
+function BucketHover({ active, payload, onBucketChange }) {
+  const index = active ? payload?.find((entry) => entry?.payload)?.payload?.index : undefined;
 
   useLayoutEffect(() => {
-    if (!active || !point || !tooltipRef.current) return;
-    const { width, height } = tooltipRef.current.getBoundingClientRect();
-    if (width > 0 && height > 0) {
-      setTooltipSize((current) => (
-        current.width === width && current.height === height
-          ? current
-          : { width, height }
-      ));
-    }
-  }, [active, personName]);
+    onBucketChange(Number.isInteger(index) ? index : null);
+  }, [index, onBucketChange]);
 
-  useEffect(() => {
-    if (!active || !point || typeof window === "undefined") return undefined;
-    const update = () => reposition((revision) => revision + 1);
-    window.addEventListener("resize", update);
-    window.addEventListener("scroll", update, true);
-    return () => {
-      window.removeEventListener("resize", update);
-      window.removeEventListener("scroll", update, true);
-    };
-  }, [active]);
+  return null;
+}
 
-  if (!active || !point) return null;
-
-  const laneBox = laneRef?.current?.getBoundingClientRect();
-  const hasAnchor = laneBox && Number.isInteger(point.index) && laneBox.width > 0;
-  const placement = hasAnchor && typeof window !== "undefined"
-    ? getBucketTooltipPlacement({
-        anchor: {
-          x: laneBox.left + getBucketCenterX(point.index, laneBox.width, bucketCount),
-          y: laneBox.top + laneBox.height / 2,
-        },
-        tooltip: tooltipSize,
-        viewport: { width: window.innerWidth, height: window.innerHeight },
-      })
-    : null;
-  const activityLabel = formatSessionCount(point.activity);
-  const description = `${personName}, ${formatTime(point.startMs)} to ${formatTime(point.endMs)}: ${activityLabel}; ${point.agent} agent, ${point.subagent} subagent, ${point.unclassified} unclassified; ${point.prompts} prompts${point.isCapped ? "; bar shortened to fit scale" : ""}`;
-
+export function BucketSummary({ point }) {
   return (
-    <output
-      ref={tooltipRef}
-      className="flame-tooltip"
-      role="status"
-      aria-atomic="true"
-      aria-label={description}
-      aria-live="polite"
-      data-horizontal={placement?.horizontal}
-      data-vertical={placement?.vertical}
-      style={placement ? { left: placement.left, top: placement.top } : undefined}
-    >
-      <span className="flame-tooltip-heading">
-        <strong>{personName}</strong>
+    <output className="flame-bucket-summary" role="status" aria-atomic="true">
+      <div className="flame-bucket-heading">
         <time dateTime={new Date(point.startMs).toISOString()}>
           {formatTime(point.startMs)}–{formatTime(point.endMs)}
         </time>
-      </span>
-      <strong className="flame-tooltip-activity">{activityLabel}</strong>
-      {point.isCapped && <span className="flame-tooltip-capped">Bar shortened to fit scale</span>}
-      <span className="flame-tooltip-count"><span>Agent</span> {point.agent}</span>
-      <span className="flame-tooltip-count"><span>Subagent</span> {point.subagent}</span>
-      <span className="flame-tooltip-count"><span>Unclassified</span> {point.unclassified}</span>
-      <span className="flame-tooltip-count"><span>Prompts</span> {point.prompts}</span>
-      {point.automatedRuns > 0 && <span className="flame-tooltip-count" title="Included in activity sessions"><span>Automated runs</span> {point.automatedRuns}</span>}
+        <strong>{formatSessionCount(point.activity)}</strong>
+      </div>
+      <dl className="flame-hover-counts">
+        <dt>Prompts</dt><dd>{point.prompts}</dd>
+        {point.automatedRuns > 0 && (
+          <><dt>Automated runs</dt><dd title="Included in activity sessions">{point.automatedRuns}</dd></>
+        )}
+      </dl>
+      {point.isCapped && <p className="flame-bucket-capped">Bar shortened to fit scale</p>}
     </output>
   );
 }
@@ -746,9 +670,12 @@ const ACTIVITY_STATUS = {
   },
 };
 
-function PersonRail({ person, headingId, readMs, windowMinutes }) {
+function PersonRail({ person, headingId, readMs, windowMinutes, dailyActivityId, dailyActivityOpen, onShowDailyActivity, showTokens }) {
   const status = getPersonActivityStatus(person, readMs);
   const { label, description } = ACTIVITY_STATUS[status];
+  const sessionTime = formatDuration(sessionTimeSeconds(person));
+  const soloHour = assessSingleAgentHour(person.buckets);
+  const sessionTimeLabel = `${sessionTime} estimated session time over ${formatWindowDuration(windowMinutes)}. Each session counted in a 10-minute bucket contributes 10 minutes.`;
 
   return (
     <header className="flame-person-rail">
@@ -762,15 +689,165 @@ function PersonRail({ person, headingId, readMs, windowMinutes }) {
             title={`${label} — ${description}`}
           />
         </div>
-        <p
-          className="flame-person-active-time"
-          aria-label={describeActiveTime(person.activeSeconds, windowMinutes)}
-          title={describeActiveTime(person.activeSeconds, windowMinutes)}
+        <div className="flame-person-time-row">
+          <p
+            className="flame-person-active-time"
+            aria-label={describeActiveTime(person.activeSeconds, windowMinutes)}
+            title={describeActiveTime(person.activeSeconds, windowMinutes)}
+          >
+            {formatActiveTime(person.activeSeconds)}
+          </p>
+          {soloHour && (
+            <span className="flame-solo-tag" title={describeSingleAgentHour(soloHour)}>Mostly solo</span>
+          )}
+        </div>
+        {showTokens && (
+          <p className="flame-person-active-time">
+            Tokens · {formatObservedTokens(person.observedTokens)}
+          </p>
+        )}
+        <button
+          className="flame-person-active-time flame-daily-toggle"
+          type="button"
+          aria-label={`Daily activity for ${person.name}. ${sessionTimeLabel}`}
+          aria-expanded={dailyActivityOpen}
+          aria-controls={dailyActivityOpen ? dailyActivityId : undefined}
+          onClick={onShowDailyActivity}
+          title={sessionTimeLabel}
         >
-          {formatActiveTime(person.activeSeconds)}
-        </p>
+          ≈{sessionTime} session time
+        </button>
       </div>
     </header>
+  );
+}
+
+const HourlyActivity = memo(function HourlyActivity({ buckets }) {
+  if (buckets.length === 0) return null;
+  const bucketsPerHour = 3_600_000 / BUCKET_MS;
+  const hours = [];
+  for (let index = 0; index < buckets.length; index += bucketsPerHour) {
+    const interval = buckets.slice(index, index + bucketsPerHour);
+    hours.push({
+      start: interval[0].startMs,
+      end: interval.at(-1).endMs,
+      active: interval.filter(({ activity }) => activity > 0).length,
+    });
+  }
+  const activeHours = hours.filter(({ active }) => active > 0).length;
+  return (
+    <figure className="flame-engagement">
+      <figcaption>Observed activity by hour · local time</figcaption>
+      <div
+        className="flame-engagement-hours"
+        role="img"
+        aria-label={`Hourly active minutes, with activity in ${activeHours} of ${hours.length} hourly blocks`}
+      >
+        {hours.map(({ start, end, active }) => (
+          <span
+            key={start}
+            className="flame-engagement-hour"
+            title={`${formatTime(start)}–${formatTime(end)} · ${active * BUCKET_MS / 60_000}m active`}
+            aria-hidden="true"
+          >
+            <span style={{ height: `${active / bucketsPerHour * 100}%` }} />
+          </span>
+        ))}
+      </div>
+      <div className="flame-engagement-axis" aria-hidden="true">
+        <span>{formatTime(hours[0].start)}</span>
+        <span>{formatTime(hours[Math.floor(hours.length / 2)].start)}</span>
+        <span>{formatTime(hours.at(-1).end)}</span>
+      </div>
+    </figure>
+  );
+});
+
+function DailyActivity({ id, person, windowMinutes, anchor, bucket }) {
+  const cardRef = useRef(null);
+  const soloHour = assessSingleAgentHour(person.buckets);
+  useLayoutEffect(() => {
+    const place = () => {
+      const card = cardRef.current;
+      const { left, right, top, bottom } = anchor.getBoundingClientRect();
+      const { width, height } = card.getBoundingClientRect();
+      const gap = 8;
+      const fitsBeside = right + width + gap * 2 <= window.innerWidth;
+      const preferredTop = fitsBeside ? top
+        : bottom + height + gap * 2 <= window.innerHeight ? bottom + gap : top - height - gap;
+      card.style.left = `${clamp(fitsBeside ? right + gap : left, gap, window.innerWidth - width - gap)}px`;
+      card.style.top = `${clamp(preferredTop, gap, window.innerHeight - height - gap)}px`;
+    };
+    place();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place);
+    observer?.observe(cardRef.current);
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [anchor]);
+
+  let multipleSessionSeconds = 0;
+  let agentSeconds = 0;
+  let subagentSeconds = 0;
+  let unclassifiedSeconds = 0;
+  const bucketSeconds = BUCKET_MS / 1000;
+  for (const bucket of person.buckets) {
+    if (bucket.activity > 1) multipleSessionSeconds += bucketSeconds;
+    agentSeconds += bucket.agent * bucketSeconds;
+    subagentSeconds += bucket.subagent * bucketSeconds;
+    unclassifiedSeconds += bucket.unclassified * bucketSeconds;
+  }
+
+  return createPortal(
+    <section ref={cardRef} className="flame-daily-activity" id={id} aria-label={`Daily activity breakdown for ${person.name}`}>
+      <strong>{person.name}</strong>
+      {soloHour && <p><strong>Mostly solo.</strong> {describeSingleAgentHour(soloHour)}</p>}
+      {bucket && <BucketSummary point={bucket} />}
+      <div className="flame-engagement-headline">
+        <h3>Observed active hours</h3>
+        <strong>{formatDuration(person.activeSeconds)}</strong>
+        <span>Last {formatWindowDuration(windowMinutes)}</span>
+      </div>
+      <HourlyActivity buckets={person.buckets} />
+      <div className="flame-daily-metrics">
+        <div>
+          <h4>Active time breakdown</h4>
+          <dl>
+            <dt>One observed session per bucket</dt>
+            <dd>{formatDuration(person.activeSeconds - multipleSessionSeconds)}</dd>
+            <dt>Multiple observed sessions per bucket</dt>
+            <dd>{formatDuration(multipleSessionSeconds)}</dd>
+          </dl>
+        </div>
+        <div>
+          <h4>≈{formatDuration(sessionTimeSeconds(person))} session time</h4>
+          <table className="flame-hover-roles" aria-label="Activity by session role">
+            {bucket && (
+              <thead><tr><th scope="col">Role</th><th scope="col">Bucket</th><th scope="col">Daily</th></tr></thead>
+            )}
+            <tbody>
+              {[
+                ["Agent", "agent", agentSeconds],
+                ["Subagent", "subagent", subagentSeconds],
+                ["Unclassified", "unclassified", unclassifiedSeconds],
+              ].map(([label, role, seconds]) => (
+                <tr key={role}>
+                  <th scope="row">{label}</th>
+                  {bucket && <td>{bucket[role]}</td>}
+                  <td>{formatDuration(seconds)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <p>Active hours count each occupied 10-minute bucket once. Estimated session time counts parallel sessions separately.</p>
+    </section>,
+    document.body,
   );
 }
 
@@ -786,8 +863,15 @@ const PersonLane = memo(function PersonLane({
   onTooltipActivate,
   onTooltipDeactivate,
   windowMinutes,
+  showTokens,
+  dailyActivityId,
+  dailyActivityOpen,
+  onDailyActivityShow,
+  onDailyActivityHide,
+  onBucketChange,
 }) {
   const laneRef = useRef(null);
+  const rowRef = useRef(null);
   const [keyboardIndex, setKeyboardIndex] = useState(0);
   const rawId = useId();
   const id = rawId.replace(/[^a-zA-Z0-9_-]/g, "");
@@ -799,6 +883,7 @@ const PersonLane = memo(function PersonLane({
     })),
     [person.buckets, peak],
   );
+  const reportBucket = useCallback((index) => onBucketChange(person.id, index), [onBucketChange, person.id]);
 
   const select = (point) => {
     onSelect(person, point);
@@ -847,20 +932,39 @@ const PersonLane = memo(function PersonLane({
   const handleBlur = (event) => {
     if (!event.currentTarget.contains(event.relatedTarget)) {
       onTooltipDeactivate(person.id);
+      onDailyActivityHide(person.id, "focus");
     }
   };
 
   return (
     <section
+      ref={rowRef}
       className="flame-person"
       aria-labelledby={headingId}
       data-selected={selectedIndex === undefined ? undefined : "true"}
+      onPointerEnter={(event) => {
+        if (event.pointerType !== "touch") onDailyActivityShow(person.id, rowRef.current, "hover");
+      }}
+      onPointerLeave={() => onDailyActivityHide(person.id, "hover")}
+      onFocus={(event) => {
+        if (event.target.closest(".flame-daily-toggle")) onDailyActivityShow(person.id, rowRef.current, "focus");
+      }}
+      onBlur={(event) => {
+        if (event.target.closest(".flame-daily-toggle")) onDailyActivityHide(person.id, "focus");
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") onDailyActivityHide(person.id);
+      }}
     >
       <PersonRail
         person={person}
         headingId={headingId}
         readMs={readMs}
         windowMinutes={windowMinutes}
+        dailyActivityId={dailyActivityId}
+        dailyActivityOpen={dailyActivityOpen}
+        onShowDailyActivity={() => onDailyActivityShow(person.id, rowRef.current, "focus")}
+        showTokens={showTokens}
       />
       <div
         ref={laneRef}
@@ -871,9 +975,15 @@ const PersonLane = memo(function PersonLane({
         data-bucket-count={points.length}
         data-selected-index={selectedIndex}
         onClick={handleClick}
-        onMouseEnter={() => onTooltipActivate(person.id)}
+        onMouseEnter={() => {
+          onTooltipActivate(person.id);
+          onDailyActivityShow(person.id, rowRef.current, "hover");
+        }}
         onMouseLeave={() => onTooltipDeactivate(person.id)}
-        onFocusCapture={() => onTooltipActivate(person.id)}
+        onFocusCapture={() => {
+          onTooltipActivate(person.id);
+          onDailyActivityShow(person.id, rowRef.current, "focus");
+        }}
         onBlurCapture={handleBlur}
         onKeyDown={handleKeyDown}
       >
@@ -890,26 +1000,10 @@ const PersonLane = memo(function PersonLane({
           <YAxis yAxisId="prompts" hide domain={[0, 1]} />
           <Tooltip
             active={tooltipActive ? undefined : false}
-            content={(
-              <BucketTooltip
-                bucketCount={points.length}
-                laneRef={laneRef}
-                personName={person.name}
-              />
-            )}
+            content={<BucketHover onBucketChange={reportBucket} />}
             cursor={<BucketCursor bucketCount={points.length} />}
             isAnimationActive={false}
-            portal={typeof document === "undefined" ? null : document.body}
-            wrapperStyle={{
-              height: 0,
-              left: 0,
-              outline: "none",
-              pointerEvents: "none",
-              position: "fixed",
-              top: 0,
-              width: 0,
-              zIndex: 12,
-            }}
+            wrapperStyle={{ display: "none" }}
           />
           <Bar
             yAxisId="activity"
@@ -1021,6 +1115,22 @@ export default function FlameGraph({
   const workRequestRef = useRef(null);
   const [selection, setSelection] = useState(null);
   const [activeTooltipPersonId, setActiveTooltipPersonId] = useState(null);
+  const [dailyActivity, setDailyActivity] = useState(null);
+  const [hoveredBucket, setHoveredBucket] = useState(null);
+  const dailyActivityId = useId();
+  const showDailyActivity = useCallback((personId, anchor, trigger) => {
+    setDailyActivity({ personId, anchor: anchor.firstElementChild, trigger });
+  }, []);
+  const hideDailyActivity = useCallback((personId, trigger) => {
+    setDailyActivity((current) => current?.personId === personId && (!trigger || current.trigger === trigger)
+      ? null : current);
+  }, []);
+  const updateHoveredBucket = useCallback((personId, index) => {
+    setHoveredBucket((current) => {
+      if (index === null) return current?.personId === personId ? null : current;
+      return current?.personId === personId && current.index === index ? current : { personId, index };
+    });
+  }, []);
   const [detailClosing, setDetailClosing] = useState(false);
   const [drawerView, setDrawerView] = useState({ screen: "overview" });
   const [showAdditionalWork, setShowAdditionalWork] = useState(false);
@@ -1052,6 +1162,9 @@ export default function FlameGraph({
     () => rankPeople(data.people, rankBy),
     [data.people, rankBy],
   );
+  const dailyPerson = dailyActivity && data.people.find(({ id }) => id === dailyActivity.personId);
+  const dailyBucket = dailyPerson && hoveredBucket?.personId === dailyPerson.id
+    ? dailyPerson.buckets[hoveredBucket.index] : null;
   const selectedPerson = selection
     ? data.people.find(({ id }) => id === selection.personId)
     : null;
@@ -1269,7 +1382,8 @@ export default function FlameGraph({
     setActiveTooltipPersonId((activePersonId) => (
       activePersonId === personId ? null : activePersonId
     ));
-  }, []);
+    updateHoveredBucket(personId, null);
+  }, [updateHoveredBucket]);
 
   const openWork = (work) => {
     setDrawerView({
@@ -1402,6 +1516,12 @@ export default function FlameGraph({
             chartWidth={width}
             readMs={data.recencyReadMs ?? data.readMs}
             windowMinutes={windowMinutes}
+            showTokens={rankBy === "observed-tokens"}
+            dailyActivityId={dailyActivityId}
+            dailyActivityOpen={dailyPerson?.id === person.id}
+            onDailyActivityShow={showDailyActivity}
+            onDailyActivityHide={hideDailyActivity}
+            onBucketChange={updateHoveredBucket}
             selectedIndex={selectedPerson?.id === person.id ? selectedPoint?.index : undefined}
             onSelect={selectInterval}
             tooltipActive={activeTooltipPersonId === person.id}
@@ -1410,6 +1530,15 @@ export default function FlameGraph({
           />
         ))}
       </div>
+      {dailyPerson && (
+        <DailyActivity
+          id={dailyActivityId}
+          person={dailyPerson}
+          windowMinutes={windowMinutes}
+          anchor={dailyActivity.anchor}
+          bucket={dailyBucket ? capActivityForDisplay(dailyBucket, peak) : null}
+        />
+      )}
       {selectedPerson && selectedPoint && (
         <aside
           ref={detailRef}
