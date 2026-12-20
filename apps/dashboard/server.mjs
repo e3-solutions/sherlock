@@ -1,6 +1,6 @@
 import { createProviderUsageSource } from "./src/server/provider-usage-source.js";
 import { createReadStream } from "node:fs";
-import { stat } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,6 +28,11 @@ import {
   selectJsonRepresentation,
 } from "./src/server/http-delivery.js";
 import { FreshnessCache } from "./src/server/freshness-cache.js";
+import { startDailyMirror } from "./src/server/daily-mirror.js";
+import { createDailySlackAlert, startDailyDigestDelivery } from "./src/server/daily-digest.js";
+import {
+  createDailyReportArchive, isReportDate, priorReportDate, startDailyReports,
+} from "./src/server/daily-reports.js";
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const DIST = path.join(ROOT, "dist");
@@ -35,6 +40,11 @@ const PORT = Number.parseInt(process.env.PORT ?? "8000", 10);
 const workspaceId = process.env.SHERLOCK_WORKSPACE_ID ?? "";
 const dashboardEmailDomain = process.env.SHERLOCK_DASHBOARD_EMAIL_DOMAIN ?? "";
 const databaseUrl = process.env.SUPABASE_DB_URL ?? "";
+const dailyReportDirectory = process.env.SHERLOCK_DAILY_REPORT_DIR;
+const dailySlackWebhook = process.env.SHERLOCK_DAILY_SLACK_WEBHOOK_URL;
+const dailySlackMention = process.env.SHERLOCK_DAILY_SLACK_MENTION_ID;
+const mirrorDailyReports = process.env.SHERLOCK_DAILY_MIRROR === "bonaparte";
+const localUsageFile = process.env.SHERLOCK_LOCAL_USAGE_FILE;
 const mcpToken = process.env.SHERLOCK_MCP_TOKEN ?? "";
 const mcpIdentitySecret = (process.env.SHERLOCK_IDENTITY_PASS_SECRET ?? "").trim();
 if (mcpIdentitySecret.length < IDENTITY_PASS_SECRET_MIN_LENGTH) {
@@ -98,6 +108,24 @@ const freshnessCache = source
 if (source) await source.reserveCapacity();
 cache?.start();
 freshnessCache?.start();
+const dailyReports = dailyReportDirectory && (mirrorDailyReports || source)
+  ? createDailyReportArchive(dailyReportDirectory, mirrorDailyReports ? "bonaparte-mirror" : workspaceId)
+  : null;
+const logDailyReport = (event) => console.log(JSON.stringify(event));
+const stopDailyReports = !dailyReports ? null
+  : mirrorDailyReports ? startDailyMirror({ archive: dailyReports, log: logDailyReport })
+  : startDailyReports({
+      archive: dailyReports,
+      source,
+      log: logDailyReport,
+    });
+const stopDailyDigestDelivery = dailyReports && dailySlackWebhook
+  ? startDailyDigestDelivery({
+      archive: dailyReports,
+      alert: createDailySlackAlert(dailySlackWebhook, dailySlackMention),
+      log: logDailyReport,
+    })
+  : null;
 const providerUsageSource = source ? createProviderUsageSource(source) : null;
 const searchSource = source ? createSherlockSearchSource(source) : null;
 const presenceSource = source
@@ -213,6 +241,59 @@ const server = createServer(async (request, response) => {
     const invalid = configurationStatus();
     const receipt = invalid ?? cache.readiness();
     sendJson(response, receipt.status === "ok" ? 200 : 503, receipt);
+    return;
+  }
+
+  if (url.pathname === "/api/daily-reports") {
+    if (!dailyReports) {
+      sendJson(response, 404, { error: "daily_reports_disabled" });
+      return;
+    }
+    const date = url.searchParams.get("date");
+    if (date !== null && !isReportDate(date)) {
+      sendJson(response, 400, { error: "daily_report_invalid_date" });
+      return;
+    }
+    try {
+      const dates = await dailyReports.dates();
+      const selected = date ?? dates[0];
+      const report = selected ? await dailyReports.read(selected) : null;
+      if (selected && !report) {
+        sendJson(response, 404, { error: "daily_report_not_found" });
+        return;
+      }
+      const previous = report ? await dailyReports.read(priorReportDate(report.date)) : null;
+      const hasFullDay = (value) => value && (value.coverage?.capturedBuckets === undefined ||
+        value.coverage.capturedBuckets === value.coverage.expectedBuckets);
+      const previousTotals = hasFullDay(report) && hasFullDay(previous) ? previous.totals : null;
+      sendJson(response, 200, { dates, report, previousTotals });
+    } catch {
+      sendJson(response, 503, { error: "daily_reports_unavailable" });
+    }
+    return;
+  }
+
+  if (url.pathname === "/api/local-token-usage") {
+    if (!mirrorDailyReports || !dailyReports || !localUsageFile) {
+      sendJson(response, 404, { error: "token_snapshot_unavailable" });
+      return;
+    }
+    const date = url.searchParams.get("date");
+    if (date !== null && !isReportDate(date)) {
+      sendJson(response, 400, { error: "daily_report_invalid_date" });
+      return;
+    }
+    try {
+      const snapshots = JSON.parse(await readFile(localUsageFile, "utf8"));
+      const snapshot = snapshots[date ?? "live"];
+      if (!snapshot) {
+        sendJson(response, 404, { error: "token_snapshot_unavailable" });
+        return;
+      }
+      sendJson(response, 200, snapshot);
+    } catch {
+      sendJson(response, 503, { error: "token_snapshot_unavailable" });
+    }
     return;
   }
 
@@ -343,7 +424,7 @@ const server = createServer(async (request, response) => {
     return;
   }
 
-  if (url.pathname === "/" || url.pathname === "/flame") {
+  if (url.pathname === "/" || url.pathname === "/flame" || url.pathname === "/history") {
     await sendFile(response, path.join(DIST, "index.html"), "no-cache");
     return;
   }
@@ -362,7 +443,7 @@ const server = createServer(async (request, response) => {
   sendJson(response, 404, { error: "not_found" });
 });
 
-server.listen(PORT, "0.0.0.0", () => {
+server.listen(PORT, dailyReportDirectory ? "127.0.0.1" : "0.0.0.0", () => {
   console.log(JSON.stringify({ event: "dashboard_listening", port: PORT }));
 });
 
@@ -371,6 +452,8 @@ async function shutdown(signal) {
   const drained = new Promise((resolve) => server.close(resolve));
   await cache?.close();
   await freshnessCache?.close();
+  await stopDailyDigestDelivery?.();
+  await stopDailyReports?.();
   await drained;
   await mcpProtocol?.close();
   await excerptAuditWriter?.close();
