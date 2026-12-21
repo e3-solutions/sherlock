@@ -36,6 +36,7 @@ vi.mock("./FlameGraph.jsx", () => ({
     { value: "roster", label: "Name" },
     { value: "active-time", label: "Observed active hours" },
     { value: "work-volume", label: "Work volume" },
+    { value: "parallelism", label: "Average parallelism" },
     { value: "peak-sessions", label: "Peak sessions" },
     { value: "prompts", label: "Prompts" },
     { value: "subagents", label: "Subagents" },
@@ -256,6 +257,8 @@ describe("App", () => {
       "peak-sessions",
     );
     expect(rankSelect).toHaveValue("peak-sessions");
+    fireEvent.change(rankSelect, { target: { value: "parallelism" } });
+    expect(screen.getByTestId("flame-graph")).toHaveAttribute("data-rank-by", "parallelism");
     const hoursOption = within(rankSelect).getByRole("option", { name: "Observed active hours" });
     fireEvent.change(rankSelect, { target: { value: hoursOption.value } });
     expect(screen.getByTestId("flame-graph")).toHaveAttribute("data-rank-by", "active-time");

@@ -1,3 +1,4 @@
+import { averageParallelism, formatParallelism } from "./parallelism.js";
 import { overviewMatchesEvidence } from "../../src/shared/frame-overview.js";
 import { assessSingleAgentHour, describeSingleAgentHour } from "../../src/shared/single-agent-window.js";
 import { formatObservedTokens } from "./observed-tokens.js";
@@ -40,6 +41,7 @@ export const PERSON_RANK_OPTIONS = [
   { value: "roster", label: "Name" },
   { value: "active-time", label: "Observed active hours" },
   { value: "work-volume", label: "Work volume" },
+  { value: "parallelism", label: "Average parallelism" },
   { value: "observed-tokens", label: "Observed tokens" },
   { value: "peak-sessions", label: "Peak sessions" },
   { value: "prompts", label: "Prompts" },
@@ -71,6 +73,7 @@ function sessionTimeSeconds({ buckets }) {
 
 function personRankValue(person, rankBy) {
   if (rankBy === "active-time") return person.activeSeconds;
+  if (rankBy === "parallelism") return averageParallelism(sessionTimeSeconds(person), person.activeSeconds);
   if (rankBy === "work-volume") return sessionTimeSeconds(person);
   if (rankBy === "observed-tokens") return person.observedTokens?.knownTokens ?? -1;
   if (rankBy === "peak-sessions") {
@@ -670,10 +673,11 @@ const ACTIVITY_STATUS = {
   },
 };
 
-function PersonRail({ person, headingId, readMs, windowMinutes, dailyActivityId, dailyActivityOpen, onShowDailyActivity, showTokens }) {
+function PersonRail({ person, headingId, readMs, windowMinutes, dailyActivityId, dailyActivityOpen, onShowDailyActivity, rankBy }) {
   const status = getPersonActivityStatus(person, readMs);
   const { label, description } = ACTIVITY_STATUS[status];
-  const sessionTime = formatDuration(sessionTimeSeconds(person));
+  const seconds = sessionTimeSeconds(person);
+  const sessionTime = formatDuration(seconds);
   const soloHour = assessSingleAgentHour(person.buckets);
   const sessionTimeLabel = `${sessionTime} estimated session time over ${formatWindowDuration(windowMinutes)}. Each session counted in a 10-minute bucket contributes 10 minutes.`;
 
@@ -701,7 +705,12 @@ function PersonRail({ person, headingId, readMs, windowMinutes, dailyActivityId,
             <span className="flame-solo-tag" title={describeSingleAgentHour(soloHour)}>Mostly solo</span>
           )}
         </div>
-        {showTokens && (
+        {rankBy === "parallelism" && (
+          <p className="flame-person-active-time">
+            Avg parallelism · {formatParallelism(averageParallelism(seconds, person.activeSeconds))}
+          </p>
+        )}
+        {rankBy === "observed-tokens" && (
           <p className="flame-person-active-time">
             Tokens · {formatObservedTokens(person.observedTokens)}
           </p>
@@ -738,10 +747,10 @@ const HourlyActivity = memo(function HourlyActivity({ buckets }) {
       start: interval[0].startMs,
       end: interval.at(-1).endMs,
       active,
-      parallelism: active ? sessions / active : 0,
+      parallelism: averageParallelism(sessions, active),
     });
   }
-  const average = occupied ? totalSessions / occupied : 0;
+  const average = averageParallelism(totalSessions, occupied);
   const peak = Math.max(...hours.map(hour => hour.parallelism));
   const activeHours = hours.filter(({ active }) => active > 0).length;
   return (
@@ -765,7 +774,7 @@ const HourlyActivity = memo(function HourlyActivity({ buckets }) {
       </div>
       <div className="flame-parallelism-label">
         <span>Parallelism by hour</span>
-        <strong>{occupied ? `${average.toFixed(1)}× avg · ${peak.toFixed(1)}× hourly max` : "No activity"}</strong>
+        <strong>{occupied ? `${formatParallelism(average)} avg · ${peak.toFixed(1)}× hourly max` : "No activity"}</strong>
       </div>
       <div
         className="flame-engagement-hours flame-parallelism"
@@ -889,7 +898,7 @@ const PersonLane = memo(function PersonLane({
   onTooltipActivate,
   onTooltipDeactivate,
   windowMinutes,
-  showTokens,
+  rankBy,
   dailyActivityId,
   dailyActivityOpen,
   onDailyActivityShow,
@@ -990,7 +999,7 @@ const PersonLane = memo(function PersonLane({
         dailyActivityId={dailyActivityId}
         dailyActivityOpen={dailyActivityOpen}
         onShowDailyActivity={() => onDailyActivityShow(person.id, rowRef.current, "focus")}
-        showTokens={showTokens}
+        rankBy={rankBy}
       />
       <div
         ref={laneRef}
@@ -1550,7 +1559,7 @@ export default function FlameGraph({
             chartWidth={width}
             readMs={data.recencyReadMs ?? data.readMs}
             windowMinutes={windowMinutes}
-            showTokens={rankBy === "observed-tokens"}
+            rankBy={rankBy}
             dailyActivityId={dailyActivityId}
             dailyActivityOpen={dailyPerson?.id === person.id}
             onDailyActivityShow={showDailyActivity}

@@ -173,6 +173,24 @@ describe("rankPeople", () => {
     expect(rankPeople(people, rankBy).map(({ id }) => id)).toEqual(expected);
   });
 
+  it("sorts by unrounded average rather than peak or volume, with inactive people last", () => {
+    const sample = [
+      { id: "idle", activeSeconds: 0, buckets: [bucket(0, 10)] },
+      { id: "burst", activeSeconds: 1800, buckets: [bucket(6), bucket(1), bucket(1)] },
+      { id: "steady", activeSeconds: 600, buckets: [bucket(3), bucket(0)] },
+    ];
+    expect(rankPeople(sample, "parallelism").map(person => person.id)).toEqual(["steady", "burst", "idle"]);
+    // Both display 1.0×, but the extra session must still break the tie.
+    const close = [0, 1].map(extra => ({
+      id: extra, activeSeconds: 25 * 600,
+      buckets: Array.from({ length: 25 }, (_, index) => bucket(index === 0 ? 1 + extra : 1)),
+    }));
+    expect(rankPeople(close, "parallelism").map(person => person.id)).toEqual([1, 0]);
+    render(<FlameGraph data={model()} chartWidth={1008} rankBy="parallelism" />);
+    expect(screen.getByText("Avg parallelism · 2.5×")).toBeVisible();
+    expect(screen.getByText("Avg parallelism · No activity")).toBeVisible();
+  });
+
   it("preserves API order for the roster option and for equal metrics", () => {
     expect(rankPeople(people, "roster")).toBe(people);
     expect(rankPeople([people[0], people[2]], "subagents").map(({ id }) => id))
