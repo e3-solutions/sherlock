@@ -139,6 +139,9 @@ Deno.test("a missing or invalid setting stops the start without printing it", ()
       ["SHERLOCK_INGEST_DATABASE_POOL_MAX", "0"],
       ["SHERLOCK_INGEST_MEMORY_BUDGET_MIB", "8"],
       ["SHERLOCK_RAW_STORAGE", "s3"],
+      // Here it would send every request in a circle.
+      ["SHERLOCK_RELAY_URL", "https://other.example"],
+      ["SHERLOCK_PAUSED", "yes"],
       ["SHERLOCK_RAW_STORAGE", undefined],
       ["SHERLOCK_RAW_GCS_BUCKET", undefined],
       ["SHERLOCK_E3_WORKSPACE_ID", "not-a-uuid"],
@@ -154,6 +157,24 @@ Deno.test("a missing or invalid setting stops the start without printing it", ()
     assert(thrown instanceof Error, `${name}=${value} must be refused`);
     assert(!thrown.message.includes("db-secret"));
   }
+});
+
+Deno.test("the service can start paused and still answers health", async () => {
+  const paused = route(
+    functionHandlers((name) =>
+      name === "SHERLOCK_PAUSED" ? "true" : SETTINGS[name]
+    ),
+  );
+  assert((await paused(new Request(`${BASE}/health`))).status === 200);
+  const upload = await paused(
+    new Request(INGEST, { method: "POST", body: "{}" }),
+  );
+  assert(upload.status === 503);
+  assert((await upload.json()).error.code === "ingest_paused");
+  const activity = await paused(
+    new Request(ACTIVITY, { method: "POST", body: "{}" }),
+  );
+  assert(activity.status === 503);
 });
 
 const QUERY: ActivityQuery = {

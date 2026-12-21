@@ -1,3 +1,7 @@
+import {
+  discardBody,
+  functionMode,
+} from "../../supabase/functions/_shared/relay.ts";
 import { handle as handleActivity } from "../../supabase/functions/sherlock-collector-activity/index.ts";
 import { workspaceRoutingConfig } from "../../supabase/functions/sherlock-rollout-ingest/attribution.ts";
 import {
@@ -55,6 +59,10 @@ export function functionHandlers(
       "SHERLOCK_COLLECTOR_ACTIVITY_TOKEN_SHA256 must be a SHA-256 digest",
     );
   }
+  if (environment("SHERLOCK_RELAY_URL")?.trim()) {
+    throw new Error("SHERLOCK_RELAY_URL is only for the Supabase functions");
+  }
+  functionMode(environment);
   const memoryBudget = new MemoryBudget(memoryBudgetBytes(environment));
   return {
     "sherlock-rollout-ingest": (request) =>
@@ -78,21 +86,11 @@ export function route(handlers: Record<string, Handler>): Handler {
   const answer = dispatch(handlers);
   return async (request) => {
     const response = await answer(request);
-    await discardUnreadBody(request);
+    // Without this the collector sees a broken pipe instead of, say, 413
+    // payload_too_large, and retries that batch for ever.
+    if (!request.bodyUsed) await discardBody(request);
     return response;
   };
-}
-
-// Answering before the body has arrived closes the connection, and the
-// collector then sees a broken pipe instead of, say, 413 payload_too_large,
-// and retries that batch for ever. Cloud Run bounds the body at 32 MiB.
-async function discardUnreadBody(request: Request): Promise<void> {
-  if (!request.body || request.bodyUsed) return;
-  try {
-    await request.body.pipeTo(new WritableStream());
-  } catch {
-    // The client went away; there is nobody to answer.
-  }
 }
 
 function dispatch(handlers: Record<string, Handler>): Handler {

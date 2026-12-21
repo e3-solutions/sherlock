@@ -93,9 +93,67 @@ A missing or invalid setting stops the start. Do not set `SB_REGION`: it makes
 ingest forward requests to Supabase. The service must allow unauthenticated
 calls, because collectors send no credentials (both functions have
 `verify_jwt = false`), and needs always-on CPU, because broken database clients
-are closed by timers after the answer. Collectors store the full ingest URL and
-do not follow redirects for uploads, so the old `supabase.co` URL has to keep
-working until every machine has the new one.
+are closed by timers after the answer.
+
+### Switching the ingest URL
+
+Collectors store the full ingest URL and do not follow redirects for uploads, so
+the old `supabase.co` URL has to keep working until every machine has the new
+one. Two settings let the Supabase functions do that without their database or
+Storage. Both functions read them, because Supabase secrets are project-wide:
+
+| Setting | Effect |
+| --- | --- |
+| `SHERLOCK_PAUSED=true` | Every POST answers a retryable 503: `ingest_paused` for ingest, `unavailable` for activity. Also works on the Cloud Run service |
+| `SHERLOCK_RELAY_URL=https://<host>` | Every POST goes to the same function on that host, and its status, body and content type come back. One HTTPS origin without a path, not a `supabase.co` host. The Cloud Run service refuses to start with it |
+
+Paused wins when both are set. With an invalid value the functions answer an
+error (ingest 500 `invalid_configuration`) and never use the old database. When
+the new host cannot be reached or takes over 18 seconds, ingest answers 503
+`relay_unavailable` or `relay_timeout`.
+
+None of these answers makes a collector drop a batch: it stays queued and is
+retried after one to five minutes. An `op: exclusions` report is not queued, but
+its ids are only marked as reported after a success, so a later collector run
+sends them again. While uploads are failing the collector does not send the
+report at all. Until it succeeds, sessions excluded during the pause stay
+visible in Sherlock if they were uploaded before.
+
+Order. Each step is a production change and needs its own yes; `supabase secrets
+set` and `unset` roll every function in the project.
+
+1. Deploy both Edge Functions from `main`, by name, with neither setting. Check
+   that uploads still commit.
+2. Deploy the ingest service with its final settings and `SHERLOCK_PAUSED=true`.
+   `/health` must answer 200 and a POST to the ingest path 503 `ingest_paused`.
+3. `supabase secrets set SHERLOCK_PAUSED=true --project-ref psmuyotyyojrkojycyzz`.
+   Check that a POST to the old URL answers 503 `ingest_paused` and that no new
+   `telemetry.ingest_batches` rows appear for a few minutes.
+4. Stop the worker, finish the database copy, compare row counts, then start the
+   worker and dashboards on the new database. The worker needs GCS reads with the
+   Supabase fallback until the object copy is complete.
+5. Remove `SHERLOCK_PAUSED` from the ingest service and send one test upload
+   straight to it. **This is the first write that only the new side has.**
+6. `supabase secrets set SHERLOCK_RELAY_URL=https://<host> --project-ref psmuyotyyojrkojycyzz`,
+   and only then `supabase secrets unset SHERLOCK_PAUSED --project-ref psmuyotyyojrkojycyzz`.
+   The other way round, the old functions write to the old database in between.
+   Check that a POST to the old URL commits on the new side and that queues drain.
+7. Change the default URL in `install.sh` and `install-claude.sh` and roll it out.
+   Point the capture alert that calls `sherlock-collector-activity` at the new
+   host too. Keep the Supabase project and the relay until the old URL gets no
+   more requests.
+
+Undo:
+
+- **Before step 5:** point the worker and dashboards back at the old database,
+  then `supabase secrets unset SHERLOCK_PAUSED SHERLOCK_RELAY_URL --project-ref psmuyotyyojrkojycyzz`.
+  Nothing is lost; collectors send what they queued.
+- **After step 5:** new batches exist only on the new side, and collectors have
+  already deleted their copies, so do not just unset the relay. Set
+  `SHERLOCK_PAUSED=true` on both sides, stop the worker, copy the new rows and
+  the new GCS objects back to Supabase, then undo as above.
+- **If only the new host is failing:** fix or roll it back with the relay left on.
+  Uploads wait in the collectors' queues.
 
 ## Gotchas
 
