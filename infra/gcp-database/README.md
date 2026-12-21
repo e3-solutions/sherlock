@@ -42,10 +42,22 @@ difference.
 
 ## Settings
 
-Cloud SQL instance: PostgreSQL 17, same collation as the source (preflight prints
-it), **not** high availability until cutover is done (an HA instance cannot be a
-subscriber), flags `cloudsql.enable_pg_cron=on`, `cron.database_name=postgres`,
-`cloudsql.logical_decoding=on` (needed for the way back).
+Cloud SQL instance: `sherlock-db` in `e3-sherlock` (us-east4, PostgreSQL 17,
+created 2026-12-21), **not** high availability until cutover is done (an HA
+instance cannot be a subscriber), flags `cloudsql.enable_pg_cron=on`,
+`cron.database_name=sherlock`, `cloudsql.logical_decoding=on` (needed for the way
+back).
+
+The source sorts text with ICU (`en-US`), which the instance's default `postgres`
+database does not. Create a separate database and set `TARGET_DB=sherlock`:
+
+```sql
+create database sherlock template template0 encoding 'UTF8'
+  locale_provider icu icu_locale 'en-US' locale 'en_US.UTF-8';
+```
+
+Production's `max_slot_wal_keep_size` was 3 GB on 2026-12-21. Settle that limit
+against the source's WAL rate and free disk before the copy starts.
 
 Source: replication needs the direct host (`db.<ref>.supabase.co:5432`), not the
 pooler. That host is IPv6 only without Supabase's paid IPv4 add-on.
