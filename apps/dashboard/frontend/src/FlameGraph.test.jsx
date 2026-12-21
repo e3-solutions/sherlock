@@ -502,6 +502,20 @@ describe("FlameGraph", () => {
       .toHaveTextContent("≈0m session time");
   });
 
+  it("weights parallelism by active buckets and uses the highest hourly mean for scale", () => {
+    const data = model();
+    const person = data.people[0];
+    // First hour has four sessions then one. Last hour has just one.
+    person.buckets[1] = { ...person.buckets[1], agent: 1, activity: 1 };
+    person.activeSeconds += 600;
+    const { container } = render(<FlameGraph data={data} chartWidth={1008} />);
+    fireEvent.pointerEnter(container.querySelector(".flame-person"), { pointerType: "mouse" });
+    expect(screen.getByText("2.0× avg · 2.5× hourly max")).toBeVisible();
+    const bars = screen.getByRole("img", { name: /^Average sessions per active/ });
+    expect(bars.children[0].firstElementChild.style.height).toBe("100%");
+    expect(bars.children[23].firstElementChild.style.height).toBe("40%");
+  });
+
   it("moves the daily activity card between hovered rows without a click", () => {
     const { container } = render(<FlameGraph data={model()} chartWidth={1008} />);
     const [adaRow, zeroRow] = container.querySelectorAll(".flame-person");
@@ -519,6 +533,12 @@ describe("FlameGraph", () => {
     expect(hourly.children).toHaveLength(24);
     expect(hourly.children[0].firstElementChild.style.height).toBe(`${1 / 6 * 100}%`);
     expect(hourly.children[12].firstElementChild.style.height).toBe("0%");
+    const parallel = breakdown.getByRole("img", { name: /^Average sessions per active/ });
+    expect(parallel.children).toHaveLength(24);
+    expect(parallel.children[0].firstElementChild.style.height).toBe("100%");
+    expect(parallel.children[12].firstElementChild.style.height).toBe("0%");
+    expect(parallel.children[23].firstElementChild.style.height).toBe("25%");
+    expect(breakdown.getByText("2.5× avg · 4.0× hourly max")).toBeVisible();
     expect(breakdown.getByText("One observed session per bucket").nextElementSibling).toHaveTextContent("10m");
     expect(breakdown.getByText("Multiple observed sessions per bucket").nextElementSibling).toHaveTextContent("10m");
     expect(breakdown.getByRole("heading", { name: "≈50m session time" })).toBeInTheDocument();
@@ -531,6 +551,9 @@ describe("FlameGraph", () => {
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByRole("region", { name: breakdownName })).not.toBeInTheDocument();
     const zero = screen.getByRole("region", { name: "Daily activity breakdown for Zero Activity" });
+    expect(within(zero).getByText("No activity")).toBeVisible();
+    const idle = within(zero).getByRole("img", { name: /^Average sessions per active/ });
+    expect([...idle.children].every(bar => bar.firstElementChild.style.height === "0%")).toBe(true);
     expect(within(zero).getByRole("heading", { name: "Observed active hours" }).nextElementSibling)
       .toHaveTextContent("0m");
     expect(container).not.toContainElement(zero);
