@@ -534,6 +534,15 @@ input { font: inherit; }
   background: var(--flame-rule);
 }
 .flame-engagement-hour > span { width: 100%; background: var(--flame-subagent); }
+.flame-parallelism-label {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  margin-top: 8px;
+}
+.flame-parallelism-label strong { color: var(--flame-partial); font-variant-numeric: tabular-nums; }
+.flame-parallelism .flame-engagement-hour > span { background: var(--flame-partial); }
 .flame-engagement-axis { display: flex; justify-content: space-between; font-size: 10px; }
 
 .flame-daily-metrics {
@@ -746,6 +755,20 @@ input { font: inherit; }
 .flame-hover-counts dt { color: var(--flame-muted); }
 .flame-hover-counts dd { margin: 0; font-variant-numeric: tabular-nums; }
 .flame-daily-activity .flame-bucket-capped { color: var(--flame-partial); }
+
+/* The fixed hover card cannot be scrolled without leaving the timeline. */
+@media (max-height: 650px) {
+  .flame-daily-activity { gap: 5px; padding: 8px 12px; line-height: 1.2; }
+  .flame-daily-activity .flame-bucket-summary { padding: 4px 0; }
+  .flame-engagement-hours { height: 18px; margin: 2px 0; }
+  .flame-parallelism-label { margin-top: 4px; }
+  .flame-daily-metrics { gap: 6px 16px; }
+}
+
+@media (max-height: 520px) and (min-width: 640px) {
+  .flame-daily-activity { width: 620px; }
+  .flame-daily-metrics { justify-content: space-between; }
+}
 
 .flame-detail {
   --flame-detail-motion-duration: 80ms;

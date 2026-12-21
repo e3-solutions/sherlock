@@ -55,7 +55,10 @@ objects.
   Hovering a person's row opens their rolling 24-hour breakdown. The session
   time control also opens it with keyboard focus or touch. Hovering the chart
   adds the current bucket's counts to the same card. The card highlights total
-  observed active hours and plots occupied minutes by hour in local time. The breakdown
+  observed active hours and plots occupied minutes by hour in local time.
+  The aligned parallelism row shows mean sessions per occupied ten-minute bucket
+  each hour, scaled to that person's highest hourly average. The overall average
+  weights each occupied bucket equally and excludes idle time. The breakdown
   splits active time into buckets with one or multiple observed sessions and
   splits estimated session time by the three roles.
   The Mostly solo tag requires one non-automated Agent and zero other sessions

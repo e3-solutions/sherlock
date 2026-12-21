@@ -726,14 +726,23 @@ const HourlyActivity = memo(function HourlyActivity({ buckets }) {
   if (buckets.length === 0) return null;
   const bucketsPerHour = 3_600_000 / BUCKET_MS;
   const hours = [];
+  let occupied = 0;
+  let totalSessions = 0;
   for (let index = 0; index < buckets.length; index += bucketsPerHour) {
     const interval = buckets.slice(index, index + bucketsPerHour);
+    const active = interval.filter(({ activity }) => activity > 0).length;
+    const sessions = interval.reduce((sum, point) => sum + point.activity, 0);
+    occupied += active;
+    totalSessions += sessions;
     hours.push({
       start: interval[0].startMs,
       end: interval.at(-1).endMs,
-      active: interval.filter(({ activity }) => activity > 0).length,
+      active,
+      parallelism: active ? sessions / active : 0,
     });
   }
+  const average = occupied ? totalSessions / occupied : 0;
+  const peak = Math.max(...hours.map(hour => hour.parallelism));
   const activeHours = hours.filter(({ active }) => active > 0).length;
   return (
     <figure className="flame-engagement">
@@ -751,6 +760,23 @@ const HourlyActivity = memo(function HourlyActivity({ buckets }) {
             aria-hidden="true"
           >
             <span style={{ height: `${active / bucketsPerHour * 100}%` }} />
+          </span>
+        ))}
+      </div>
+      <div className="flame-parallelism-label">
+        <span>Parallelism by hour</span>
+        <strong>{occupied ? `${average.toFixed(1)}× avg · ${peak.toFixed(1)}× hourly max` : "No activity"}</strong>
+      </div>
+      <div
+        className="flame-engagement-hours flame-parallelism"
+        role="img"
+        aria-label={`Average sessions per active 10-minute bucket by hour: ${hours.map(({ start, parallelism }) =>
+          `${formatTime(start)} ${parallelism ? parallelism.toFixed(1) + "×" : "inactive"}`
+        ).join(", ")}`}
+      >
+        {hours.map(({ start, parallelism }) => (
+          <span key={start} className="flame-engagement-hour" aria-hidden="true">
+            <span style={{ height: peak ? `${parallelism / peak * 100}%` : "0%" }} />
           </span>
         ))}
       </div>
@@ -845,7 +871,7 @@ function DailyActivity({ id, person, windowMinutes, anchor, bucket, rowIndex }) 
           </table>
         </div>
       </div>
-      <p>Active hours count each occupied 10-minute bucket once. Estimated session time counts parallel sessions separately.</p>
+      <p>Each active 10-minute bucket counts once for active time and once per session for session time. Parallelism is sessions per active bucket. Exact overlap is unknown.</p>
     </section>,
     document.body,
   );
