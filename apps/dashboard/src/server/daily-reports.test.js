@@ -46,6 +46,9 @@ it("publishes one complete report per date and isolates workspaces", async () =>
     expect(await a.read(date)).toEqual(report);
     expect(await b.read(date)).toBeNull();
     expect(await a.wasAlerted(date)).toBe(false);
+    await expect(a.markAlerted(date)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await a.claimAlert(date)).toBe(true);
+    await a.markAlerted(date);
     await a.markAlerted(date);
     expect(await a.wasAlerted(date)).toBe(true);
     expect(await a.dates()).toEqual([date]);

@@ -763,7 +763,7 @@ const HourlyActivity = memo(function HourlyActivity({ buckets }) {
   );
 });
 
-function DailyActivity({ id, person, windowMinutes, anchor, bucket }) {
+function DailyActivity({ id, person, windowMinutes, anchor, bucket, rowIndex }) {
   const cardRef = useRef(null);
   const soloHour = assessSingleAgentHour(person.buckets);
   useLayoutEffect(() => {
@@ -788,7 +788,7 @@ function DailyActivity({ id, person, windowMinutes, anchor, bucket }) {
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", place, true);
     };
-  }, [anchor]);
+  }, [anchor, rowIndex, person]);
 
   let multipleSessionSeconds = 0;
   let agentSeconds = 0;
@@ -979,7 +979,9 @@ const PersonLane = memo(function PersonLane({
           onTooltipActivate(person.id);
           onDailyActivityShow(person.id, rowRef.current, "hover");
         }}
-        onMouseLeave={() => onTooltipDeactivate(person.id)}
+        onMouseLeave={(event) => {
+          if (!event.currentTarget.contains(document.activeElement)) onTooltipDeactivate(person.id);
+        }}
         onFocusCapture={() => {
           onTooltipActivate(person.id);
           onDailyActivityShow(person.id, rowRef.current, "focus");
@@ -1115,15 +1117,21 @@ export default function FlameGraph({
   const workRequestRef = useRef(null);
   const [selection, setSelection] = useState(null);
   const [activeTooltipPersonId, setActiveTooltipPersonId] = useState(null);
-  const [dailyActivity, setDailyActivity] = useState(null);
+  const [activityTriggers, setActivityTriggers] = useState({});
+  const dailyActivity = activityTriggers[activityTriggers.latest] ??
+    activityTriggers.focus ?? activityTriggers.hover;
   const [hoveredBucket, setHoveredBucket] = useState(null);
   const dailyActivityId = useId();
   const showDailyActivity = useCallback((personId, anchor, trigger) => {
-    setDailyActivity({ personId, anchor: anchor.firstElementChild, trigger });
+    const target = { personId, anchor: anchor.firstElementChild };
+    setActivityTriggers(current => ({ ...current, [trigger]: target, latest: trigger }));
   }, []);
   const hideDailyActivity = useCallback((personId, trigger) => {
-    setDailyActivity((current) => current?.personId === personId && (!trigger || current.trigger === trigger)
-      ? null : current);
+    setActivityTriggers(current => {
+      if (!trigger) return {};
+      if (current[trigger]?.personId !== personId) return current;
+      return { ...current, [trigger]: null };
+    });
   }, []);
   const updateHoveredBucket = useCallback((personId, index) => {
     setHoveredBucket((current) => {
@@ -1536,6 +1544,7 @@ export default function FlameGraph({
           person={dailyPerson}
           windowMinutes={windowMinutes}
           anchor={dailyActivity.anchor}
+          rowIndex={rankedPeople.indexOf(dailyPerson)}
           bucket={dailyBucket ? capActivityForDisplay(dailyBucket, peak) : null}
         />
       )}

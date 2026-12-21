@@ -15,13 +15,9 @@ if (command === "claim") {
 } else if (command === "release") {
   await archive.releaseAlert(date);
   console.log(JSON.stringify({ status: "released", date }));
+} else if (command === "ack") {
+  await archive.markAlerted(date);
+  console.log(JSON.stringify({ status: "acknowledged", date }));
 } else {
-  const digest = await getDailyDigest(archive, { date });
-  if (command === "ack" && digest.status === "ready") {
-    await archive.markAlerted(date);
-    await archive.releaseAlert(date);
-    console.log(JSON.stringify({ status: "acknowledged", date }));
-  } else {
-    console.log(JSON.stringify(digest));
-  }
+  console.log(JSON.stringify(await getDailyDigest(archive, { date })));
 }

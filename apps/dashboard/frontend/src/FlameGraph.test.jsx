@@ -539,6 +539,11 @@ describe("FlameGraph", () => {
     expect(screen.queryByRole("region", { name: "Daily activity breakdown for Zero Activity" })).not.toBeInTheDocument();
 
     fireEvent.focus(toggle);
+    fireEvent.pointerEnter(adaRow, { pointerType: "mouse" });
+    fireEvent.pointerLeave(adaRow, { pointerType: "mouse" });
+    expect(screen.getByRole("region", { name: breakdownName })).toBeInTheDocument();
+    fireEvent.pointerEnter(zeroRow, { pointerType: "mouse" });
+    fireEvent.pointerLeave(zeroRow, { pointerType: "mouse" });
     expect(screen.getByRole("region", { name: breakdownName })).toBeInTheDocument();
     fireEvent.keyDown(toggle, { key: "Escape" });
     expect(screen.queryByRole("region", { name: breakdownName })).not.toBeInTheDocument();

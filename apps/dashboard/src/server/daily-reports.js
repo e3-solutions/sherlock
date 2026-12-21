@@ -125,7 +125,12 @@ export function createDailyReportArchive(directory, workspaceId) {
     },
     async markAlerted(date) {
       if (!isReportDate(date)) throw new Error("daily_report_invalid_date");
-      await writeFile(path.join(root, `.${date}.slack-sent`), "", { mode: 0o600 });
+      // A confirmed delivery belongs to the claim, even if the report changed.
+      try {
+        await rename(path.join(root, `.${date}.slack-claim`), path.join(root, `.${date}.slack-sent`));
+      } catch (error) {
+        if (error.code !== "ENOENT" || !await this.wasAlerted(date)) throw error;
+      }
     },
     async claimAlert(date) {
       if (!isReportDate(date)) throw new Error("daily_report_invalid_date");
