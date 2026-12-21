@@ -53,6 +53,8 @@ select format('create role %I login replication', :'repl_user')
 select format('alter role %I bypassrls', :'repl_user')
   from pg_roles where rolname = current_user and (rolbypassrls or rolsuper) \gexec
 alter role :"repl_user" password :'repl_password';
+-- Supabase's default statement_timeout (2 min) also cancels the first copy of a large table.
+alter role :"repl_user" set statement_timeout = 0;
 select format('grant usage on schema %I to %I', nspname, :'repl_user') from (select distinct nspname from wanted) s \gexec
 select format('grant select on %s to %I', name, :'repl_user') from wanted \gexec
 select format('create publication %I', :'pub') where not exists (select from pg_publication where pubname = :'pub') \gexec
@@ -72,15 +74,19 @@ subscribe)
   CONNINFO+=" user=$(q "$REPL_USER") password=$(q "$REPL_PASSWORD") sslmode=$(q "${SOURCE_SSLMODE:-require}")"
   CONNINFO+=" options=$(q "-c row_security=off")"
   export CONNINFO
-  sql target -v sub="$NAME" -v copy="$COPY_DATA" <<'SQL'
+  # The first copy stops on an error so it is seen; the way back keeps retrying.
+  [[ $COPY_DATA == true ]] && STOP=true || STOP=false
+  sql target -v sub="$NAME" -v copy="$COPY_DATA" -v stop_on_error="$STOP" <<'SQL'
 \getenv conninfo CONNINFO
 select exists (select from pg_subscription where subname = :'sub') as existing \gset
 \if :existing
   alter subscription :"sub" refresh publication with (copy_data = :copy);
 \else
   -- Not in a transaction: this also creates the replication slot on the source.
+  -- disable_on_error stays off for the way back: a restart of the source counts as an
+  -- error, and would stop it for good.
   create subscription :"sub" connection :'conninfo' publication :"sub"
-    with (copy_data = :copy, origin = none, streaming = off, disable_on_error = true);
+    with (copy_data = :copy, origin = none, streaming = off, disable_on_error = :stop_on_error);
 \endif
 SQL
   ;;

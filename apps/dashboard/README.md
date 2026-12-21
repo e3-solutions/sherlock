@@ -364,6 +364,9 @@ probe before a pooling configuration change.
 
 ## Railway deployment
 
+Only the Sixty Four dashboard runs on Railway. The E3 one is on Cloud Run
+([docs/gcp-hosting.md](../../docs/gcp-hosting.md)).
+
 Deploy apps/dashboard as the service source root so its railway.json and
 Dockerfile are authoritative instead of the repository-level worker config. The
 configured `/healthz` check remains unavailable with `timeline_warming` until the

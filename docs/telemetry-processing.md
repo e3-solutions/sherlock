@@ -2,27 +2,26 @@
 
 Sherlock acknowledges uploads after the immutable Storage object, ingest batch,
 native-record locators, and one processing job are durable. Normalization,
-activity reduction, and frame projection run in the Railway worker and are not
+activity reduction, and frame projection run in the telemetry worker and are not
 part of receipt latency.
 
 ## Data flow
 
 1. `sherlock-rollout-ingest` validates the provider/kind contract, compressed
-   bytes, decompressed source, and every record hash. Hosted Edge Function
-   connections use Supabase transaction pooling on port 6543 with one client
-   per isolate; hosted direct URLs fail closed, and the persistent Railway
-   worker continues to use session pooling.
+   bytes, decompressed source, and every record hash. It runs in the
+   Cloud Run service `sherlock-ingest`, which connects directly to Cloud SQL. The
+   Supabase Edge Function of the same name only relays to it.
 2. It creates the immutable object with overwrite disabled.
 3. One Postgres transaction inserts `telemetry.ingest_batches` and
    `telemetry.native_records`. An `AFTER INSERT` trigger creates exactly one
    `processing.telemetry_jobs` row in the same transaction.
 4. The existing committed receipt returns immediately.
-5. Railway claims a job with `FOR UPDATE SKIP LOCKED`, a visibility deadline,
-   and a random fencing token. It downloads the object directly from Supabase,
+5. The worker claims a job with `FOR UPDATE SKIP LOCKED`, a visibility deadline,
+   and a random fencing token. It downloads the object from Cloud Storage,
    revalidates it, and runs the idempotent provider-specific normalizer. A
    successful normalization upserts one dirty cutoff per affected session into
    the same queue. Duplicate and concurrent batches therefore coalesce before
-   Railway reduces only those targeted sessions. The same coalesced reduce job
+   the worker reduces only those targeted sessions. The same coalesced reduce job
    then projects the session into append-only frame receipts and evidence
    revisions before the fenced job may complete.
 6. PostgreSQL fills the generated message `tsvector` and GIN index when the
@@ -152,14 +151,12 @@ SHERLOCK_TEST_DATABASE_URL=... deno test --allow-env --allow-net \
   workers/telemetry-processor/queue_integration_test.ts
 ```
 
-## Railway deployment
+## Worker deployment
 
-Create one private worker service from the repository root. The checked-in
-`railway.toml` fixes the Dockerfile path to
-`workers/telemetry-processor/Dockerfile`; do not set the service root to the
-worker subdirectory because it imports reducer and normalizer code from
-`supabase/`. Configure the three required Supabase variables, expose no public
-domain, keep replicas at one initially, and scale replicas only after checking
+The worker is the Cloud Run worker pool `sherlock-telemetry-processor`
+([gcp-hosting.md](gcp-hosting.md)). Build `workers/telemetry-processor/Dockerfile`
+from the repository root, because it imports reducer and normalizer code from
+`supabase/`. It has no public address: keep replicas at one initially, and scale replicas only after checking
 database pool headroom. Multiple replicas are safe because claims use row
 locks and every completion/retry is fenced by the active lease token.
 
@@ -169,19 +166,16 @@ locks and every completion/retry is fenced by the active lease token.
 `sherlock_frame_projector`; each transaction explicitly selects the narrow
 role it needs. The projector may append receipts and revisions but cannot
 update or delete them or activate a version. Set or rotate its password out of
-band and store it only as a sealed Railway variable. Prefer
-Supabase's session pooler on port 5432 so Railway does not depend on the direct
-database host's IPv6-only DNS record. Store a current Supabase secret key in
-`SUPABASE_SERVICE_ROLE_KEY`; the variable name is retained for compatibility,
-but a legacy service-role JWT is not required.
+band and store it only in Secret Manager. The URL points straight at Cloud SQL; there
+is no pooler. `SUPABASE_SERVICE_ROLE_KEY` is needed only while the raw storage
+fallback reads from Supabase.
 
 Each dashboard warms its shared-read and overview-authorization clients (two
 each) before serving; its two bar-click evidence clients connect on first use.
-Shared Supabase pooler URLs use transaction mode, so these six clients do not
-retain PostgreSQL backends while idle and borrow pooler backends only for the
-length of a transaction; worker connections remain in session mode. A dashboard
-pointed at a direct or session-mode URL would hold up to six backends, which
-the eight-session dashboard envelope below does not cover.
+On Cloud SQL there is no pooler, so a dashboard holds up to six backends, and up to
+twelve while a new revision replaces the old one. The eight-session dashboard
+envelope below covers one dashboard, not that overlap. (The Sixty Four dashboard still
+uses Supabase's pooler in transaction mode and holds none while idle.)
 Before every claim, the worker uses its pinned handoff session to read
 PostgreSQL's usable limit plus live worker/dashboard client counts. It budgets
 the worker's full seven-session rolling envelope and an eight-session dashboard

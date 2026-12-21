@@ -1,14 +1,63 @@
 # Move the database from Supabase to Cloud SQL
 
-Not run against any live database yet. The scripts were tested between two local
-PostgreSQL 18 clusters (production is 17.6); see "Not verified" below.
+Done on production on 2026-12-21. Cloud SQL `sherlock-db` is the live database;
+[docs/gcp-hosting.md](../../docs/gcp-hosting.md) describes it. What still matters here is
+the undo sync, the way back, and what the run taught. The steps stay as a record.
 
-Read this before the first step. Every step that touches production needs an
-explicit yes and its own Linear comment (`AGENTS.md`).
+Every step that touches production needs an explicit yes and its own Linear comment
+(`AGENTS.md`).
+
+## Undo sync
+
+`sherlock_back` sends every row change from Cloud SQL to Supabase. The Sixty Four
+dashboard, e3-heartbeat and Sesh read that copy, and it is the way back. Cloud SQL is
+the publisher, Supabase the subscriber.
+
+Check it. On Cloud SQL `active` must be `t` and the lag small:
+
+```sql
+select active, pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), confirmed_flush_lsn))
+  from pg_replication_slots where slot_name = 'sherlock_back';
+```
+
+On Supabase, as `postgres`, `subenabled` must be `t`:
+
+```sql
+select s.subenabled, t.apply_error_count
+  from pg_subscription s join pg_stat_subscription_stats t on t.subid = s.oid;
+```
+
+- **Disabled:** `alter subscription sherlock_back enable;` It continues where it stopped.
+- **Enabled but not connected:** read the Supabase Postgres logs. A row that does not fit
+  (a schema change on one side only, or a write on Supabase) is retried forever; fix the
+  copy and it goes on.
+- **While it is stopped,** Cloud SQL keeps the unsent log on its disk. An email alert
+  fires after 5 minutes.
+- **It must have `disable_on_error = false`.** With `true` a restart of Cloud SQL counts
+  as an error and turns it off for good; this happened on 2026-12-21 (15:36 to 15:42 UTC).
+- **A new table** is not sent until it is added. Create it on both sides, then, with the
+  `SOURCE_*` and `TARGET_*` values swapped (Cloud SQL is the source), run
+  `NAME=sherlock_back COPY_DATA=false TABLES="<schema.table>" ./04-replicate.sh publish`
+  and the same with `subscribe`, before the first row is written.
+
+## What the run taught
+
+- Supabase's two-minute `statement_timeout` cancelled the first copy of large tables.
+  `04-replicate.sh` now turns it off for the replication login.
+- `max_slot_wal_keep_size` on the source was raised from 3 GB to 40 GB first.
+- Run the scripts from a Cloud Run job in the VPC, not from a laptop.
+- The replication login also needs `select` on the source's sequences for
+  `05-sync-sequences.sh` when that login is used to read them.
+- `telemetry.events.message_search` is generated on each side. 35 rows differed because
+  the two servers have different text library versions; the columns it is built from
+  matched. `06-compare.sh` reports such rows; `08-find-differences.sh` shows the columns.
+- Times: indexes and policies 33 minutes, a full comparison 47 minutes, uploads paused
+  26 minutes.
 
 ## What the scripts do not move
 
-These stop working at cutover unless they are changed first:
+These stop working at cutover unless they are changed first (written before the move;
+`docs/gcp-hosting.md` says how each stands now):
 
 - **Edge Functions.** `sherlock-rollout-ingest` connects with
   `SHERLOCK_INGEST_DATABASE_URL` through Supabase's transaction pooler; it needs
@@ -131,10 +180,4 @@ No schema changes on the source from step 4 until cutover: DDL is not replicated
 
 ## Not verified
 
-- Anything on a real Cloud SQL or Supabase instance, and PostgreSQL 17 itself.
-- That Cloud SQL lets `postgres` create a role with `REPLICATION` (step 6 of
-  cutover; Google documents it, stock PostgreSQL refuses it), and that Supabase's
-  `postgres` may create a subscription.
-- The `sherlock_access` schema: the tests used the copy in the dashboard tests.
-- The real `pg_cron`: a stub was used.
-- Copy time, WAL volume and index build time at 193 GB.
+The rollback after writes reached the target has not been tried on production.

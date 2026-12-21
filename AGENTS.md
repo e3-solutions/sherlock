@@ -6,15 +6,16 @@ This file is loaded into every Claude Code and Codex session, so it stays short.
 ## What this repo is
 
 Sherlock captures every Codex and Claude Code session from engineers' machines,
-ingests it into Supabase project `psmuyotyyojrkojycyzz`, normalizes it, and serves
-it to the dashboard and to the `sherlock__*` tools in Cosmos. Sesh syncs from it.
+ingests it into Cloud SQL `sherlock-db` (GCP project `e3-sherlock`; until 2026-12-21
+Supabase project `psmuyotyyojrkojycyzz`), normalizes it, and serves it to the
+dashboard and to the `sherlock__*` tools in Cosmos. Sesh syncs from the Supabase copy.
 
 | Path | What it holds |
 | --- | --- |
 | `packages/telemetry-collector/` | The on-machine collector (Python). Existing machines update through the `sherlock` pin in jolly-roger `repositories.json`; fresh installs take `main` (README one-liner) |
 | `plugins/sherlock`, `plugins/sherlock-claude-code` | Codex and Claude Code hooks that feed the collector |
-| `supabase/functions/` | Edge Functions `sherlock-rollout-ingest` and `sherlock-collector-activity`. `sherlock-activity-reducer` is library code the worker imports, not a function |
-| `services/ingest/` | Both Edge Functions as one Cloud Run HTTP service, for running without Supabase. Not deployed yet ([docs/gcp-hosting.md](docs/gcp-hosting.md)) |
+| `supabase/functions/` | Ingest code: `sherlock-rollout-ingest` and `sherlock-collector-activity`. On Supabase both only relay to `services/ingest/`. `sherlock-activity-reducer` is library code the worker imports, not a function |
+| `services/ingest/` | Both functions as one Cloud Run service, `sherlock-ingest`: this is live ingest. Deployed by hand ([docs/gcp-hosting.md](docs/gcp-hosting.md)) |
 | `supabase/migrations/` | Schema history |
 | `workers/telemetry-processor/` | The queue worker (GCP Cloud Run worker pool `sherlock-telemetry-processor`, [docs/gcp-hosting.md](docs/gcp-hosting.md)) |
 | `apps/dashboard/` | Dashboard and the Sherlock MCP at `/mcp` (E3: GCP Cloud Run `sherlock-dashboard` behind `bonaparte.e3g.ai`; Sixty Four: Railway) |
@@ -31,14 +32,14 @@ it to the dashboard and to the `sherlock__*` tools in Cosmos. Sesh syncs from it
   each production change gets its own Linear comment.
 - Keep raw telemetry immutable, keep database facts auditable, and keep
   product-specific views separate from source data.
-- **Database changes only through migration history** (`db-migration` skill). Never
+- **Database changes only through migration history** (`db-migration` skill). The live
+  database is Cloud SQL `sherlock-db`; Supabase only gets a copy of its rows. Never
   run `supabase db push` here: production history has versions this folder does not.
 - **Deploy Edge Functions one at a time, by name** (`deploy` skill). A bare
   `supabase functions deploy` replaced `sherlock-rollout-ingest` with an
   unrecorded version on Nov 4.
 - **Every merge to `main` redeploys the dashboards** (GCP `sherlock-dashboard`
-  through `.github/workflows/deploy-gcp.yml`, Railway `sixtyfour-dashboard`, and
-  Railway `codeactivity-dashboard` while it still runs), which serve the
+  through `.github/workflows/deploy-gcp.yml` and Railway `sixtyfour-dashboard`), which serve the
   `sherlock__*` MCP, even for docs-only changes. Merge when a short MCP restart is
   acceptable. The worker rebuilds only for its paths in `deploy-gcp.yml`.
 - **Quiet hours on the shared database** (E3 rule after the Nov 4 ingest outage):

@@ -6,18 +6,20 @@
 # equal counts with different content still show up.
 #   sample  WINDOWS ranges per table (default 5) plus the newest rows; safe while
 #           replication runs, though the newest range can differ until lag is 0.
+#           TAIL=<n> limits large tables with a bigint key to their newest n ids, for a
+#           short recheck after an earlier full run.
 #   full    every range. It reads whole tables, so run it only when writes have
 #           stopped, or in the quiet window.
 # A table whose first key column is not bigint or uuid, or is shared by many rows, is
 # compared in full when it is small and otherwise listed as "not compared".
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 mode=${1:-}; [[ $mode = sample || $mode = full ]] || fail "usage: 06-compare.sh sample|full"
-WINDOWS=${WINDOWS:-5}; ROWS=${ROWS:-20000}; SMALL=${SMALL:-200000}
-[[ $WINDOWS$ROWS$SMALL =~ ^[0-9]+$ ]] || fail "WINDOWS, ROWS and SMALL must be whole numbers"
+WINDOWS=${WINDOWS:-5}; ROWS=${ROWS:-20000}; SMALL=${SMALL:-200000}; TAIL=${TAIL:-0}
+[[ $WINDOWS$ROWS$SMALL$TAIL =~ ^[0-9]+$ ]] || fail "WINDOWS, ROWS and SMALL must be whole numbers"
 service source SOURCE; service target TARGET
-export PGOPTIONS="-c statement_timeout=${COMPARE_TIMEOUT:-60s} -c default_transaction_read_only=on -c timezone=UTC -c extra_float_digits=1"
+export PGOPTIONS="${COMPARE_ROLE:+-c role=$COMPARE_ROLE }-c statement_timeout=${COMPARE_TIMEOUT:-60s} -c default_transaction_read_only=on -c timezone=UTC -c extra_float_digits=1"
 
-sql source -At -v mode="$mode" -v windows="$WINDOWS" -v rows="$ROWS" -v small="$SMALL" > "$WORK/queries.sql" <<'SQL'
+sql source -At -v mode="$mode" -v windows="$WINDOWS" -v rows="$ROWS" -v small="$SMALL" -v tail="$TAIL" > "$WORK/queries.sql" <<'SQL'
 with t as (
   select c.oid::regclass::text as name, greatest(c.reltuples, 0)::bigint as est, a.attname as key, a.atttypid::regtype::text as type,
          i.indnkeyatts = 1 as single,
@@ -35,11 +37,11 @@ with t as (
 select case
   when single and type = 'bigint' and est > :small then
     format($q$select format(%L, ' ids from ' || a, format('%I >= %%s and %I < %%s', a, a + step)) from
-      (select coalesce(min(%I), 0) lo, coalesce(max(%I), 0) hi from %s) b,
+      (select greatest(coalesce(min(%I), 0), case when %s > 0 then coalesce(max(%I), 0) - %s else -9223372036854775807 end) lo, coalesce(max(%I), 0) hi from %s) b,
       lateral (select case when %L = 'full' then %s else greatest((hi - lo) / %s, %s) end stride) w,
       lateral (select case when %L = 'full' then %s else %s end::bigint step) p,
       lateral (select generate_series(lo, hi, stride) a union select greatest(hi - %s + 1, lo)) g order by a$q$,
-      probe, key, key, key, key, name, :'mode', :rows, :windows, :rows, :'mode', :rows, :rows, :rows)
+      probe, key, key, key, :tail, key, :tail, key, name, :'mode', :rows, :windows, :rows, :'mode', :rows, :rows, :rows)
   when single and type = 'uuid' and est > :small then
     -- uuid keys are random, so equal slices of the key space hold about equal rows.
     format($q$select format(%L, ' slice ' || i, format('%I >= %%L::uuid and %I <= %%L::uuid',
@@ -53,7 +55,13 @@ select case
   from s order by name \gexec
 SQL
 [[ -s $WORK/queries.sql ]] || fail "nothing to compare"
-for side in source target; do sql "$side" -At -f "$WORK/queries.sql" > "$WORK/$side.rows"; done
+# Both sides at once, so that rows written meanwhile differ in as few ranges as possible.
+sql source -At -f "$WORK/queries.sql" > "$WORK/source.rows" & reading=$!
+sql target -At -f "$WORK/queries.sql" > "$WORK/target.rows"
+wait "$reading"
+# Reported at once: a failure in the catalog step below must not lose the row result.
+echo "rows read: source $(wc -l < "$WORK/source.rows"), target $(wc -l < "$WORK/target.rows")"
+if cmp -s "$WORK/source.rows" "$WORK/target.rows"; then echo "rows match"; fi
 grep 'not compared' "$WORK/source.rows" || true
 
 # Things a restore can lose without an error: ownership, row security, policies,
