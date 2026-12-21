@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import bonaparteLogo from "./assets/bonaparte-logo.png";
+import DailyHistory from "./DailyHistory.jsx";
+import { formatTokenWindow, useObservedTokens } from "./observed-tokens.js";
 import FlameGraph, {
   DEFAULT_PERSON_RANK,
   getActivityDisplayScale,
@@ -50,12 +52,14 @@ function timelineFreshness(data, now) {
   };
 }
 
-export default function App() {
+function LiveTimeline() {
   const [data, setData] = useState(null);
   const [state, setState] = useState("loading");
   const [message, setMessage] = useState("");
   const [freshnessState, setFreshnessState] = useState("loading");
   const [rankBy, setRankBy] = useState(DEFAULT_PERSON_RANK);
+  const tokenRank = rankBy === "observed-tokens";
+  const tokenResult = useObservedTokens(tokenRank);
   const [showFullScale, setShowFullScale] = useState(false);
   const lastGoodRef = useRef(null);
   const timerRef = useRef(null);
@@ -195,6 +199,11 @@ export default function App() {
   const liveProblem = freshnessState === "delayed" || freshnessState === "stale";
   const hasOutliers = Math.max(1, data.globalPeak ?? getGlobalPeak(data.people))
     > getActivityDisplayScale(data.people);
+  const tokenSnapshot = tokenResult?.snapshot;
+  const graphData = tokenSnapshot ? {
+    ...data,
+    people: data.people.map((person) => ({ ...person, observedTokens: tokenSnapshot.people[person.id] })),
+  } : data;
 
   return (
     <>
@@ -212,8 +221,14 @@ export default function App() {
             : "Live telemetry freshness is unavailable. Showing the last successful data."}
         </p>
       )}
+      {tokenRank && (
+        <p className="daily-history-note" role="status">
+          {tokenSnapshot ? `Observed tokens · ${formatTokenWindow(tokenSnapshot)} · Imported snapshot`
+            : tokenResult ? "Token usage is unavailable for this preview." : "Loading observed tokens…"}
+        </p>
+      )}
       <FlameGraph
-        data={data}
+        data={graphData}
         rankBy={rankBy}
         showFullScale={showFullScale}
         stale={state === "stale" || state === "delayed" || liveProblem}
@@ -222,6 +237,19 @@ export default function App() {
           <TimelineFreshness data={data} state={state} message={message} />
         )}
       />
+    </>
+  );
+}
+
+export default function App() {
+  const history = window.location.pathname === "/history";
+  return (
+    <>
+      <nav className="dashboard-views" aria-label="Dashboard views">
+        <a href="/" aria-current={history ? undefined : "page"}>Live timeline</a>
+        <a href="/history" aria-current={history ? "page" : undefined}>History</a>
+      </nav>
+      {history ? <DailyHistory /> : <LiveTimeline />}
     </>
   );
 }
@@ -308,25 +336,14 @@ function SemanticLegend({ rankBy, onRankChange, showCappedKey }) {
           &gt;30m / none
         </li>
       </ul>
-      <div
-        className="flame-rank-selector"
-        role="group"
-        aria-labelledby="flame-rank-selector-label"
-      >
-        <span id="flame-rank-selector-label">Rank by</span>
-        <div>
+      <label className="flame-rank-selector">
+        <span>Rank by</span>
+        <select className="rank-select" value={rankBy} onChange={(event) => onRankChange(event.target.value)}>
           {PERSON_RANK_OPTIONS.map((option) => (
-            <button
-              key={option.value}
-              type="button"
-              aria-pressed={rankBy === option.value}
-              onClick={() => onRankChange(option.value)}
-            >
-              {option.label}
-            </button>
+            <option key={option.value} value={option.value}>{option.label}</option>
           ))}
-        </div>
-      </div>
+        </select>
+      </label>
       <ul className="flame-legend" aria-label="Activity legend">
         <li><i className="flame-key flame-key--agent" aria-hidden="true" />Agent</li>
         <li><i className="flame-key flame-key--subagent" aria-hidden="true" />Subagent</li>

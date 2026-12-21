@@ -34,12 +34,13 @@ vi.mock("./FlameGraph.jsx", () => ({
   },
   PERSON_RANK_OPTIONS: [
     { value: "roster", label: "Name" },
-    { value: "active-time", label: "Active time" },
+    { value: "active-time", label: "Observed active hours" },
+    { value: "work-volume", label: "Work volume" },
     { value: "peak-sessions", label: "Peak sessions" },
     { value: "prompts", label: "Prompts" },
     { value: "subagents", label: "Subagents" },
   ],
-  DEFAULT_PERSON_RANK: "active-time",
+  DEFAULT_PERSON_RANK: "work-volume",
   getActivityDisplayScale: () => 4,
 }));
 
@@ -195,9 +196,8 @@ describe("App", () => {
     const statusLegend = within(legendRegion).getByRole("list", {
       name: "Activity recency legend",
     });
-    const rankSelector = within(legendRegion).getByRole("group", {
-      name: "Rank by",
-    });
+    const rankSelect = within(legendRegion).getByRole("combobox", { name: "Rank by" });
+    const rankSelector = rankSelect.closest("label");
 
     expect(header.querySelector(".portal-header__brand")).toHaveTextContent("Bonaparte");
     expect(header.querySelector(".portal-header__top + .portal-header__legend"))
@@ -206,8 +206,7 @@ describe("App", () => {
     expect(activityLegend.parentElement).toBe(statusLegend.parentElement);
     expect(statusLegend.nextElementSibling).toBe(rankSelector);
     expect(rankSelector.nextElementSibling).toBe(activityLegend);
-    expect(within(rankSelector).getByRole("button", { name: "Active time", pressed: true }))
-      .toBeInTheDocument();
+    expect(rankSelect).toHaveValue("work-volume");
     for (const label of ["Agent", "Subagent", "Unclassified", "Prompts"]) {
       expect(within(activityLegend).getByText(label)).toBeInTheDocument();
     }
@@ -242,19 +241,25 @@ describe("App", () => {
     expect(screen.getByRole("list", { name: "Activity legend" })).not.toHaveTextContent("Shortened bar");
   });
 
-  it("updates the graph ranking from the inline selector", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response()));
+  it("updates the graph ranking from the dropdown without refetching the timeline", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(response());
+    vi.stubGlobal("fetch", fetchMock);
     render(<App />);
     await settle();
 
-    expect(screen.getByTestId("flame-graph")).toHaveAttribute("data-rank-by", "active-time");
-    fireEvent.click(screen.getByRole("button", { name: "Peak sessions" }));
+    expect(screen.getByTestId("flame-graph")).toHaveAttribute("data-rank-by", "work-volume");
+    const requests = fetchMock.mock.calls.length;
+    const rankSelect = screen.getByRole("combobox", { name: "Rank by" });
+    fireEvent.change(rankSelect, { target: { value: "peak-sessions" } });
     expect(screen.getByTestId("flame-graph")).toHaveAttribute(
       "data-rank-by",
       "peak-sessions",
     );
-    expect(screen.getByRole("button", { name: "Peak sessions", pressed: true }))
-      .toBeInTheDocument();
+    expect(rankSelect).toHaveValue("peak-sessions");
+    const hoursOption = within(rankSelect).getByRole("option", { name: "Observed active hours" });
+    fireEvent.change(rankSelect, { target: { value: hoursOption.value } });
+    expect(screen.getByTestId("flame-graph")).toHaveAttribute("data-rank-by", "active-time");
+    expect(fetchMock).toHaveBeenCalledTimes(requests);
   });
 
   it("offers an immediate retry after the initial request fails", async () => {
