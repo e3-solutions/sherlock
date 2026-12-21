@@ -53,6 +53,8 @@ select format('create role %I login replication', :'repl_user')
 select format('alter role %I bypassrls', :'repl_user')
   from pg_roles where rolname = current_user and (rolbypassrls or rolsuper) \gexec
 alter role :"repl_user" password :'repl_password';
+-- Supabase's default statement_timeout (2 min) also cancels the first copy of a large table.
+alter role :"repl_user" set statement_timeout = 0;
 select format('grant usage on schema %I to %I', nspname, :'repl_user') from (select distinct nspname from wanted) s \gexec
 select format('grant select on %s to %I', name, :'repl_user') from wanted \gexec
 select format('create publication %I', :'pub') where not exists (select from pg_publication where pubname = :'pub') \gexec
