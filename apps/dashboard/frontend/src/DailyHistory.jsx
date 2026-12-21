@@ -1,3 +1,4 @@
+import { averageParallelism, formatParallelism } from "./parallelism.js";
 import { useEffect, useState } from "react";
 import { compareSoloAgentDay } from "../../src/shared/single-agent-window.js";
 import { formatObservedTokens, formatTokenWindow, useObservedTokens } from "./observed-tokens.js";
@@ -11,8 +12,16 @@ function formatChange(minutes) {
   return `${minutes < 0 ? "−" : minutes > 0 ? "+" : ""}${formatMinutes(Math.abs(minutes))}`;
 }
 
+function parallelism(person) {
+  return averageParallelism(person.sessionMinutes, person.activeMinutes);
+}
+
 const historyColumns = [
   { key: "person", label: "Person", description: "Person on the Bonaparte roster for this report." },
+  {
+    key: "parallelism", label: "Average parallelism", detail: "Sessions per active bucket",
+    description: "Estimated session time divided by observed active time. Idle buckets are excluded. Exact overlap is unknown.",
+  },
   {
     key: "active", label: "Observed active time", detail: "All occupied buckets",
     description: "Adds 10 minutes for each bucket with at least one observed session, regardless of how many sessions appear in it.",
@@ -50,6 +59,7 @@ function HistoryTable({ report, rank, setRank, tokens }) {
     ...(rank === "soloAgentMinutes" ? digestColumns : []), ...(tokenRank ? [tokenColumn] : [])];
   const tokenCount = (person) => tokenSnapshot?.people[person.id]?.knownTokens ?? -1;
   const people = [...report.people].sort(rank === "soloAgentMinutes" ? compareSoloAgentDay : (a, b) => (
+    rank === "parallelism" ? parallelism(b) - parallelism(a) :
     tokenRank ? tokenCount(b) - tokenCount(a) : b[rank] - a[rank]
   ));
   return (
@@ -61,6 +71,7 @@ function HistoryTable({ report, rank, setRank, tokens }) {
           setHelp(null);
         }}>
           <option value="sessionMinutes">Work volume</option>
+          <option value="parallelism">Average parallelism</option>
           <option value="soloAgentMinutes">Solo-agent time</option>
           {tokens && <option value="observedTokens">Observed tokens</option>}
           <option value="activeMinutes">Observed active hours</option>
@@ -110,6 +121,7 @@ function HistoryTable({ report, rank, setRank, tokens }) {
                     <small> · {person.capturedBuckets} buckets captured</small>
                   )}
                 </th>
+                <td>{formatParallelism(parallelism(person))}</td>
                 <td>{formatMinutes(person.activeMinutes)}</td>
                 <td>{formatMinutes(person.multipleSessionMinutes)}</td>
                 <td>{formatMinutes(person.sessionMinutes)}</td>

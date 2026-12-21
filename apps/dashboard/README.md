@@ -188,12 +188,15 @@ objects.
 - Initial page load makes one `GET /api/flame` request and renders the complete
   144-bucket timeline as a single view. The graph never shrinks to a different
   preview window while the full aggregate is loading. People can be ranked in
-  the browser by observed active hours, work volume (estimated session time), peak
+  the browser by observed active hours, work volume (estimated session time),
+  average parallelism, peak
   observed sessions in one bucket, canonical prompt count, or distinct worker
   Subagent sessions. Ranking creates a product
   view over the adapted payload; it does not mutate the roster or source telemetry.
   The Rank by dropdown reorders the current timeline in place. Work volume is
-  selected by default. It ranks by the area under the uncapped
+  selected by default. Average parallelism on the timeline and in History sorts
+  by unrounded session time divided by active time, highest first, with idle
+  people last. Work volume ranks by the area under the uncapped
   activity curve, the sum of session counts across buckets multiplied by ten
   minutes. Equal work volume ranks by observed active time, then roster order.
   Name restores the source roster order.
