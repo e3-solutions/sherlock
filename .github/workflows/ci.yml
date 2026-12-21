@@ -55,14 +55,15 @@ jobs:
 
       - name: Check Deno formatting and lint
         run: |
-          deno fmt --check supabase/functions workers scripts
-          deno lint supabase/functions workers scripts
+          deno fmt --check supabase/functions services workers scripts
+          deno lint supabase/functions services workers scripts
 
       - name: Type-check Deno entrypoints
         run: |
           deno check --config supabase/functions/sherlock-rollout-ingest/deno.json supabase/functions/sherlock-rollout-ingest/index.ts
           deno check --config workers/telemetry-processor/deno.json workers/telemetry-processor/main.ts
           deno check supabase/functions/sherlock-collector-activity/index.ts
+          deno check --config supabase/functions/sherlock-rollout-ingest/deno.json services/ingest/main.ts
           deno check scripts/reduce-activity.ts
           deno check scripts/backfill-frame-evidence.ts
           deno check scripts/backfill-session-scm.ts
@@ -78,6 +79,7 @@ jobs:
           deno test --config supabase/functions/sherlock-rollout-ingest/deno.json supabase/functions/sherlock-rollout-ingest
           deno test supabase/functions/sherlock-activity-reducer
           deno test supabase/functions/sherlock-collector-activity
+          deno test --config supabase/functions/sherlock-rollout-ingest/deno.json services/ingest
           deno test --config workers/telemetry-processor/deno.json --allow-read=railway.toml workers/telemetry-processor
 
       - name: Verify dashboard
@@ -99,6 +101,30 @@ jobs:
             console.log("Dashboard runtime import and HTTP smoke passed");
             process.exit(0);
           '
+
+      - name: Verify ingest service image
+        # The placeholder settings only have to pass the start-up checks:
+        # neither request reaches the database or Storage.
+        run: |
+          docker build -f services/ingest/Dockerfile -t sherlock-ingest:ci .
+          docker run -d --name sherlock-ingest -p 18080:8080 \
+            -e SHERLOCK_INGEST_DATABASE_URL=postgresql://ci:ci@127.0.0.1:1/postgres \
+            -e SHERLOCK_RAW_STORAGE=gcs -e SHERLOCK_RAW_GCS_BUCKET=ci-bucket \
+            -e SHERLOCK_E3_WORKSPACE_ID=00000000-0000-4000-8000-000000000001 \
+            -e SHERLOCK_SIXTYFOUR_WORKSPACE_ID=00000000-0000-4000-8000-000000000002 \
+            -e SHERLOCK_COLLECTOR_ACTIVITY_TOKEN_SHA256="$(printf ci | sha256sum | cut -c1-64)" \
+            sherlock-ingest:ci
+          health=000
+          for attempt in $(seq 1 30); do
+            health=$(curl -s -o /dev/null -w '%{http_code}' -m 5 http://127.0.0.1:18080/health || true)
+            if [ "$health" = 200 ]; then break; fi
+            sleep 1
+          done
+          ingest=$(curl -s -o /dev/null -w '%{http_code}' -m 5 http://127.0.0.1:18080/functions/v1/sherlock-rollout-ingest || true)
+          docker logs sherlock-ingest
+          docker rm -f sherlock-ingest
+          echo "health $health, ingest GET $ingest"
+          test "$health" = 200 && test "$ingest" = 405
 
       - name: Start isolated Supabase database and Storage
         run: >-

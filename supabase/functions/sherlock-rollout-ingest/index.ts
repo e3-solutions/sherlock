@@ -1,4 +1,11 @@
 import {
+  discardBody,
+  functionMode,
+  type Mode,
+  relay,
+  type RelayFailure,
+} from "../_shared/relay.ts";
+import {
   type CollectorGrant,
   collectorKeyForIdentity,
   publicCollectorGrant,
@@ -16,12 +23,18 @@ import {
 import { MemoryBudget } from "./memory_budget.ts";
 import { parseExclusionsRequest, requestOperation } from "./exclusions.ts";
 import {
+  EDGE_FUNCTION_DATABASE_POOL_MAX,
   edgeFunctionDatabaseUrl,
   isDatabaseConnectionError,
   PostgresBatchRepository,
 } from "./postgres.ts";
-import { IngestService, type WorkloadClassHint } from "./service.ts";
-import { SupabaseImmutableStorage } from "./storage.ts";
+import { configuredGcsBucket } from "./gcs.ts";
+import {
+  type ImmutableStorage,
+  IngestService,
+  type WorkloadClassHint,
+} from "./service.ts";
+import { GcsImmutableStorage, SupabaseImmutableStorage } from "./storage.ts";
 
 type EnvironmentReader = (name: string) => string | undefined;
 
@@ -46,6 +59,38 @@ export function ingestDatabaseUrl(
   );
 }
 
+// Supabase Storage unless SHERLOCK_RAW_STORAGE=gcs. The GCS token comes from
+// the metadata server, so that choice only works on Google Cloud.
+export function ingestStorage(
+  environment: EnvironmentReader = (name) => Deno.env.get(name),
+): ImmutableStorage {
+  const bucket = configuredGcsBucket(environment);
+  return bucket === null
+    ? new SupabaseImmutableStorage(
+      required("SUPABASE_URL", environment),
+      required("SUPABASE_SERVICE_ROLE_KEY", environment),
+    )
+    : new GcsImmutableStorage(bucket);
+}
+
+// One client suits an Edge Function, where load spreads over many isolates. A
+// Cloud Run instance serves more requests at once and can use a few.
+export function ingestDatabasePoolMax(
+  environment: EnvironmentReader = (name) => Deno.env.get(name),
+): number {
+  const value = environment("SHERLOCK_INGEST_DATABASE_POOL_MAX");
+  if (!value) return EDGE_FUNCTION_DATABASE_POOL_MAX;
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 50) {
+    throw new IngestError(
+      "invalid_configuration",
+      "SHERLOCK_INGEST_DATABASE_POOL_MAX must be from 1 to 50",
+      500,
+    );
+  }
+  return parsed;
+}
+
 type Backend = {
   service: IngestService;
   batches: PostgresBatchRepository;
@@ -55,17 +100,11 @@ let backend: Backend | null = null;
 function ingestBackend(): Backend {
   if (backend) return backend;
   const databaseUrl = ingestDatabaseUrl();
-  const batches = PostgresBatchRepository.connect(databaseUrl);
-  backend = {
-    batches,
-    service: new IngestService(
-      new SupabaseImmutableStorage(
-        required("SUPABASE_URL"),
-        required("SUPABASE_SERVICE_ROLE_KEY"),
-      ),
-      batches,
-    ),
-  };
+  const storage = ingestStorage();
+  const batches = PostgresBatchRepository.connect(databaseUrl, {
+    maxConnections: ingestDatabasePoolMax(),
+  });
+  backend = { batches, service: new IngestService(storage, batches) };
   return backend;
 }
 
@@ -112,6 +151,10 @@ const RETRYABLE_ERROR_CODES = new Set([
   "storage_unavailable",
   "storage_verify_failed",
   "ingest_busy",
+  "ingest_paused",
+  "relay_loop",
+  "relay_timeout",
+  "relay_unavailable",
 ]);
 // Body bytes this worker decodes at once. A batch peaks at a few times its
 // body size; see memory_budget.ts.
@@ -148,6 +191,38 @@ const FORWARDED_RESPONSE_HEADERS = [
 // on a client whose socket broke.
 export const REQUEST_DEADLINE_MS = 18_000;
 const DEADLINE = Symbol("deadline");
+
+// None of these may be a status and code the collector dead-letters a batch
+// for (ARTIFACT_REJECTIONS in its http.py), except the 413 for a body over the
+// limit, which ingest gives without the relay too.
+const RELAY_ERRORS: Record<RelayFailure, () => IngestError> = {
+  too_large: payloadTooLarge,
+  loop: () => new IngestError("relay_loop", "ingest is relayed in a loop", 503),
+  timeout: () =>
+    new IngestError(
+      "relay_timeout",
+      "the new ingest service did not answer in time; retry later",
+      503,
+    ),
+  unavailable: () =>
+    new IngestError(
+      "relay_unavailable",
+      "the new ingest service could not be reached; retry later",
+      503,
+    ),
+};
+
+function ingestMode(environment: EnvironmentReader): Mode {
+  try {
+    return functionMode(environment);
+  } catch (error) {
+    throw new IngestError(
+      "invalid_configuration",
+      (error as Error).message,
+      500,
+    );
+  }
+}
 
 function retryDelayMs(attempt: number): number {
   return 200 * attempt + Math.floor(Math.random() * 300);
@@ -262,6 +337,16 @@ export async function handleRequest(
         status: 405,
       });
     }
+    const mode = ingestMode(environment);
+    if (mode.kind === "paused") {
+      // Before the body is read as anything, so it covers op: exclusions too.
+      await discardBody(request, requestDeadlineMs);
+      throw new IngestError(
+        "ingest_paused",
+        "ingest is paused for maintenance; retry later",
+        503,
+      );
+    }
     if (requestDeadlineMs < DATABASE_RETRY_MIN_REMAINING_MS) {
       // Too little time to do anything but drop the shared client.
       throw new IngestError(
@@ -269,6 +354,23 @@ export async function handleRequest(
         "ingest did not finish in time; retry later",
         503,
       );
+    }
+    if (mode.kind === "relay") {
+      const answer = await relay(request, {
+        target: mode.target,
+        functionName: "sherlock-rollout-ingest",
+        requestHeaders: FORWARDED_REQUEST_HEADERS,
+        extraHeaders: {
+          // Makes the new service answer before this request gives up on it.
+          [FORWARDED_FROM_HEADER]: "relay",
+          [FORWARDED_DEADLINE_HEADER]: String(requestDeadlineMs - 1_000),
+        },
+        timeoutMs: requestDeadlineMs,
+        maxBodyBytes: MAX_REQUEST_BYTES,
+        fetcher,
+      });
+      if (typeof answer === "string") throw RELAY_ERRORS[answer]();
+      return answer;
     }
     let bytes: Uint8Array | null = await readBodyBounded(request);
     const forwardTo = databaseRegionToForwardTo(request, environment);
@@ -530,14 +632,18 @@ function isFunctionError(body: Uint8Array): boolean {
   }
 }
 
+function payloadTooLarge(): IngestError {
+  return new IngestError(
+    "payload_too_large",
+    "request body exceeds 24 MiB",
+    413,
+  );
+}
+
 async function readBodyBounded(request: Request): Promise<Uint8Array> {
   const declaredLength = Number(request.headers.get("content-length"));
   if (Number.isFinite(declaredLength) && declaredLength > MAX_REQUEST_BYTES) {
-    throw new IngestError(
-      "payload_too_large",
-      "request body exceeds 24 MiB",
-      413,
-    );
+    throw payloadTooLarge();
   }
   if (!request.body) {
     throw new IngestError("invalid_request", "request body must be JSON", 400);
@@ -555,11 +661,7 @@ async function readBodyBounded(request: Request): Promise<Uint8Array> {
     if (done) break;
     if (total + value.byteLength > MAX_REQUEST_BYTES) {
       await reader.cancel();
-      throw new IngestError(
-        "payload_too_large",
-        "request body exceeds 24 MiB",
-        413,
-      );
+      throw payloadTooLarge();
     }
     if (buffer && total + value.byteLength <= buffer.byteLength) {
       buffer.set(value, total);

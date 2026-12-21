@@ -144,3 +144,58 @@ Deno.test("only POST is served and backend failures read as unavailable", async 
     503,
   );
 });
+
+Deno.test("relay passes the caller's token on and the answer back", async () => {
+  const settings: Record<string, string> = {
+    SHERLOCK_RELAY_URL: "https://ingest.example.run.app",
+    SUPABASE_URL: "https://sherlock.invalid",
+  };
+  const seen: { url: string; token: string | null; body: string }[] = [];
+  const target = (async (url: URL, init: RequestInit) => {
+    seen.push({
+      url: String(url),
+      token: new Headers(init.headers).get("x-capture-alerts-token"),
+      body: await new Response(init.body).text(),
+    });
+    return Response.json({ error: "token" }, { status: 401 });
+  }) as typeof fetch;
+  const body = { since: "2026-11-01T00:00:00Z" };
+  const response = await handle(
+    request(body, "caller"),
+    (name) => settings[name],
+    target,
+    () => NOW,
+  );
+  assertEquals(response.status, 401);
+  assertEquals(response.headers.get("content-type"), "application/json");
+  assertEquals(await response.json(), { error: "token" });
+  assertEquals(seen, [{
+    url:
+      "https://ingest.example.run.app/functions/v1/sherlock-collector-activity",
+    token: "caller",
+    body: JSON.stringify(body),
+  }]);
+});
+
+Deno.test("paused, misconfigured and failed relays read as unavailable", async () => {
+  const refused =
+    (() => Promise.reject(new TypeError("refused"))) as typeof fetch;
+  for (
+    const settings of [
+      { SHERLOCK_PAUSED: "true" },
+      { SHERLOCK_PAUSED: "maybe" },
+      { SHERLOCK_RELAY_URL: "http://ingest.example" },
+      { SHERLOCK_RELAY_URL: "https://ingest.example" },
+    ] as Record<string, string>[]
+  ) {
+    const response = await handle(
+      request({ since: "2026-11-01T00:00:00Z" }),
+      (name) => settings[name],
+      refused,
+      () => NOW,
+      () => Promise.reject(new Error("the database must not be read")),
+    );
+    assertEquals(response.status, 503);
+    assertEquals(await response.json(), { error: "unavailable" });
+  }
+});

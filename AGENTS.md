@@ -14,6 +14,7 @@ it to the dashboard and to the `sherlock__*` tools in Cosmos. Sesh syncs from it
 | `packages/telemetry-collector/` | The on-machine collector (Python). Existing machines update through the `sherlock` pin in jolly-roger `repositories.json`; fresh installs take `main` (README one-liner) |
 | `plugins/sherlock`, `plugins/sherlock-claude-code` | Codex and Claude Code hooks that feed the collector |
 | `supabase/functions/` | Edge Functions `sherlock-rollout-ingest` and `sherlock-collector-activity`. `sherlock-activity-reducer` is library code the worker imports, not a function |
+| `services/ingest/` | Both Edge Functions as one Cloud Run HTTP service, for running without Supabase. Not deployed yet ([docs/gcp-hosting.md](docs/gcp-hosting.md)) |
 | `supabase/migrations/` | Schema history |
 | `workers/telemetry-processor/` | The queue worker (GCP Cloud Run worker pool `sherlock-telemetry-processor`, [docs/gcp-hosting.md](docs/gcp-hosting.md)) |
 | `apps/dashboard/` | Dashboard and the Sherlock MCP at `/mcp` (E3: GCP Cloud Run `sherlock-dashboard` behind `bonaparte.e3g.ai`; Sixty Four: Railway) |

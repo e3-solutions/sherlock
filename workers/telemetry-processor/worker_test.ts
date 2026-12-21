@@ -14,6 +14,7 @@ import {
   isRetryableDatabaseError,
   loadConfig,
   maintenanceSampleDue,
+  rawStorage,
   retryDelaySeconds,
   startWorkerProgressWatchdog,
   stopGithubSync,
@@ -28,6 +29,7 @@ import { normalizationStatementTimeout } from "../../supabase/functions/sherlock
 import {
   type BatchManifest,
   CONTRACT_VERSION,
+  IngestError,
   sha256Hex,
 } from "../../supabase/functions/sherlock-rollout-ingest/contract.ts";
 import {
@@ -43,11 +45,13 @@ import {
   reduceActivity,
 } from "../../supabase/functions/sherlock-activity-reducer/reducer.ts";
 import {
+  GcsRawStorage,
   normalizationTarget,
   recordLocatorFromRow,
   reduceAffectedSessions,
   resolveSessionCutoffs,
   SESSION_CUTOFFS_SQL,
+  SupabaseRawStorage,
 } from "./processor.ts";
 import {
   createReservedTransactionRunner,
@@ -1393,4 +1397,147 @@ Deno.test("kind fallback accounts for the actual admission across both lanes", a
     actual!.job_kind,
   );
   assert(calls[0] === "live:reduce");
+});
+
+const DATABASE_ENV = {
+  SUPABASE_DB_URL: "postgresql://example.invalid/postgres",
+};
+const SUPABASE_STORAGE_ENV = {
+  SUPABASE_URL: "https://example.supabase.co/",
+  SUPABASE_SERVICE_ROLE_KEY: "test-secret",
+};
+const GCS_ENV = {
+  SHERLOCK_RAW_STORAGE: "gcs",
+  SHERLOCK_RAW_GCS_BUCKET: "raw-bucket",
+};
+
+Deno.test("raw storage defaults to Supabase and needs its settings only when used", () => {
+  const supabase = loadConfig({ ...DATABASE_ENV, ...SUPABASE_STORAGE_ENV });
+  assert(supabase.gcsBucket === null);
+  assert(supabase.supabaseStorage?.url === "https://example.supabase.co");
+  assert(rawStorage(supabase) instanceof SupabaseRawStorage);
+
+  const gcs = loadConfig({ ...DATABASE_ENV, ...GCS_ENV });
+  assert(gcs.gcsBucket === "raw-bucket" && gcs.supabaseStorage === null);
+  assert(rawStorage(gcs) instanceof GcsRawStorage);
+
+  const copying = loadConfig({
+    ...DATABASE_ENV,
+    ...SUPABASE_STORAGE_ENV,
+    ...GCS_ENV,
+    SHERLOCK_RAW_STORAGE_FALLBACK: "supabase",
+  });
+  assert(copying.gcsBucket === "raw-bucket");
+  assert(copying.supabaseStorage?.serviceRoleKey === "test-secret");
+
+  for (
+    const [env, message] of [
+      [{}, "SUPABASE_URL is required"],
+      [
+        { ...GCS_ENV, SHERLOCK_RAW_STORAGE_FALLBACK: "supabase" },
+        "SUPABASE_URL is required",
+      ],
+      [
+        { ...GCS_ENV, SHERLOCK_RAW_STORAGE_FALLBACK: "yes" },
+        "SHERLOCK_RAW_STORAGE_FALLBACK must be supabase or none",
+      ],
+      [{ SHERLOCK_RAW_STORAGE: "gcs" }, "SHERLOCK_RAW_GCS_BUCKET is required"],
+    ] as const
+  ) {
+    let thrown: unknown;
+    try {
+      loadConfig({ ...DATABASE_ENV, ...env });
+    } catch (error) {
+      thrown = error;
+    }
+    assert(thrown instanceof Error && thrown.message.startsWith(message));
+  }
+});
+
+function gcsReader(
+  answer: () => Response,
+  fallback: { calls: [string, number, number][] } | null = null,
+): { storage: GcsRawStorage; urls: string[]; fallbackReads: () => number } {
+  const urls: string[] = [];
+  let reads = 0;
+  const storage = new GcsRawStorage(
+    "raw-bucket",
+    30_000,
+    fallback && {
+      download(path, expectedBytes, maximumDurationMs = 0) {
+        fallback.calls.push([path, expectedBytes, maximumDurationMs]);
+        return Promise.resolve(new Uint8Array([9]));
+      },
+    },
+    () => reads += 1,
+    (request, init) => {
+      const url = String(request);
+      assert(init?.signal instanceof AbortSignal);
+      if (url.startsWith("http://metadata.google.internal/")) {
+        return Promise.resolve(
+          Response.json({ access_token: "token", expires_in: 3_600 }),
+        );
+      }
+      urls.push(url);
+      assert(
+        new Headers(init?.headers).get("authorization") === "Bearer token",
+      );
+      return Promise.resolve(answer());
+    },
+  );
+  return { storage, urls, fallbackReads: () => reads };
+}
+
+async function readError(work: Promise<unknown>): Promise<IngestError> {
+  try {
+    await work;
+  } catch (error) {
+    assert(error instanceof IngestError, `received ${error}`);
+    return error;
+  }
+  throw new Error("the read should fail");
+}
+
+Deno.test("GCS reads use the committed path and size", async () => {
+  const fallback = { calls: [] };
+  const { storage, urls } = gcsReader(
+    () => new Response(new Uint8Array([1, 2, 3])),
+    fallback,
+  );
+  assert((await storage.download("w/a b.gz", 3)).join() === "1,2,3");
+  assert(urls[0] === "https://storage.googleapis.com/raw-bucket/w/a%20b.gz");
+  const oversized = await readError(storage.download("w/a b.gz", 2));
+  assert(oversized.code === "processing_storage_size_mismatch");
+  assert(fallback.calls.length === 0);
+});
+
+Deno.test("only an object missing in GCS is read from the fallback", async () => {
+  const missing = () =>
+    new Response("<Error><Code>NoSuchKey</Code></Error>", { status: 404 });
+  const fallback = { calls: [] as [string, number, number][] };
+  const copying = gcsReader(missing, fallback);
+  assert((await copying.storage.download("w/a.gz", 1, 10_000)).join() === "9");
+  assert(copying.fallbackReads() === 1);
+  const [path, expectedBytes, budget] = fallback.calls[0];
+  assert(path === "w/a.gz" && expectedBytes === 1);
+  assert(budget > 9_000 && budget <= 10_000, `fallback got ${budget} ms`);
+
+  const copied = await readError(gcsReader(missing).storage.download("a", 1));
+  assert(copied.code === "processing_storage_read_failed");
+  assert(copied.message.includes("404") && copied.status === 500);
+
+  for (
+    const [status, body, expectedStatus] of [
+      [403, "AccessDenied", 500],
+      [503, "backend error", 503],
+      [404, "<Error><Code>NoSuchBucket</Code></Error>", 500],
+    ] as const
+  ) {
+    const unused = { calls: [] };
+    const { storage } = gcsReader(() => new Response(body, { status }), unused);
+    const error = await readError(storage.download("a", 1));
+    assert(error.code === "processing_storage_read_failed");
+    assert(error.status === expectedStatus, `${status} gave ${error.status}`);
+    assert(unused.calls.length === 0, `${status} must not use the fallback`);
+  }
 });

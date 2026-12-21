@@ -1,4 +1,10 @@
 import { IngestError, sha256Hex } from "./contract.ts";
+import {
+  AccessTokenError,
+  type AccessTokens,
+  gcsObjectUrl,
+  MetadataAccessTokens,
+} from "./gcs.ts";
 import type { ImmutableStorage } from "./service.ts";
 
 const STORAGE_BUCKET = "telemetry-raw";
@@ -56,7 +62,7 @@ async function cancelBody(response: Response): Promise<void> {
   }
 }
 
-async function boundedResponseText(
+export async function boundedResponseText(
   response: Response,
   maximumBytes: number,
 ): Promise<string> {
@@ -146,21 +152,26 @@ async function readExistingBytes(
   return bytes;
 }
 
-export class SupabaseImmutableStorage implements ImmutableStorage {
-  constructor(
-    private readonly supabaseUrl: string,
-    private readonly serviceRoleKey: string,
-    // Looked up per call so tests that replace globalThis.fetch still apply.
-    private readonly fetcher: typeof fetch = (input, init) =>
-      fetch(input, init),
-  ) {}
+// What an upload the store refused says about the object: it already exists;
+// the write is not allowed, which a store may also answer for an object that
+// exists; or neither.
+type Refusal = "exists" | "denied" | "failed";
 
-  private headers(): Record<string, string> {
-    return {
-      Authorization: `Bearer ${this.serviceRoleKey}`,
-      apikey: this.serviceRoleKey,
-    };
-  }
+// Write-once upload with byte verification, the same for every store.
+abstract class WriteOnceStorage implements ImmutableStorage {
+  // Creates the object, and must never replace one that exists.
+  protected abstract put(
+    path: string,
+    bytes: Uint8Array,
+    signal: AbortSignal,
+  ): Promise<Response>;
+  protected abstract read(
+    path: string,
+    range: string,
+    signal: AbortSignal,
+  ): Promise<Response>;
+  // Consumes the body.
+  protected abstract refusal(response: Response): Promise<Refusal>;
 
   // Milliseconds the next Storage call may take, or null when too little of
   // the request is left to start one.
@@ -172,7 +183,7 @@ export class SupabaseImmutableStorage implements ImmutableStorage {
     return budget >= STORAGE_MIN_ATTEMPT_MS ? budget : null;
   }
 
-  // An immutable POST is safe to repeat: if the failed attempt did store the
+  // A write-once upload is safe to repeat: if the failed attempt did store the
   // object, the retry gets a duplicate answer and verifies the bytes.
   private async upload(
     path: string,
@@ -185,20 +196,10 @@ export class SupabaseImmutableStorage implements ImmutableStorage {
       let reason: string;
       let retryable = true;
       try {
-        const response = await this.fetcher(
-          objectUrl(this.supabaseUrl, path),
-          {
-            method: "POST",
-            headers: {
-              ...this.headers(),
-              "Content-Type": "application/gzip",
-              "Cache-Control": "private, max-age=31536000, immutable",
-              "x-upsert": "false",
-            },
-            // Deno 2.5's Linux DOM types narrow BodyInit more than the runtime.
-            body: bytes as BodyInit,
-            signal: AbortSignal.timeout(budget),
-          },
+        const response = await this.put(
+          path,
+          bytes,
+          AbortSignal.timeout(budget),
         );
         if (
           response.status < 500 && !TRANSIENT_STATUSES.has(response.status)
@@ -211,7 +212,9 @@ export class SupabaseImmutableStorage implements ImmutableStorage {
         if (isAbort(error)) {
           reason = `upload took over ${budget} ms`;
           retryable = false;
-        } else if (error instanceof TypeError) {
+        } else if (
+          error instanceof TypeError || error instanceof AccessTokenError
+        ) {
           // fetch reports DNS, TLS and connection failures as TypeError.
           reason = `upload request failed: ${error.message}`;
         } else {
@@ -238,33 +241,25 @@ export class SupabaseImmutableStorage implements ImmutableStorage {
   ): Promise<void> {
     const response = await this.upload(path, bytes, remainingMs);
     if (response.ok) return;
-    const alreadyExists = response.status === 409;
-    if (alreadyExists) await cancelBody(response);
-    const detail = alreadyExists
-      ? ""
-      : await boundedResponseText(response, MAX_STORAGE_ERROR_BYTES);
-    const duplicate = alreadyExists ||
-      (response.status === 400 && /already exists|duplicate/i.test(detail));
-    if (!duplicate) {
-      throw new IngestError(
+    const uploadFailed = () =>
+      new IngestError(
         "storage_upload_failed",
         `immutable Storage upload failed (${response.status})`,
         500,
       );
-    }
+    const refusal = await this.refusal(response);
+    if (refusal === "failed") throw uploadFailed();
     const verifyBudget = this.attemptBudgetMs(remainingMs);
     if (verifyBudget === null) throw storageUnavailable("no time to verify");
     let existing: Response;
     try {
-      existing = await this.fetcher(objectUrl(this.supabaseUrl, path), {
-        headers: {
-          ...this.headers(),
-          // The inclusive end requests at most the expected bytes plus one, so
-          // a longer object is detectable without downloading the remainder.
-          Range: `bytes=0-${bytes.byteLength}`,
-        },
-        signal: AbortSignal.timeout(verifyBudget),
-      });
+      // The inclusive end requests at most the expected bytes plus one, so
+      // a longer object is detectable without downloading the remainder.
+      existing = await this.read(
+        path,
+        `bytes=0-${bytes.byteLength}`,
+        AbortSignal.timeout(verifyBudget),
+      );
     } catch (error) {
       throw new IngestError(
         "storage_verify_failed",
@@ -277,6 +272,7 @@ export class SupabaseImmutableStorage implements ImmutableStorage {
     if (!existing.ok) {
       await cancelBody(existing);
       if (existing.status === 416) throw integrityConflict();
+      if (refusal === "denied") throw uploadFailed();
       throw new IngestError(
         "storage_verify_failed",
         `existing Storage object could not be read (${existing.status})`,
@@ -289,5 +285,124 @@ export class SupabaseImmutableStorage implements ImmutableStorage {
     ) {
       throw integrityConflict();
     }
+  }
+}
+
+const OBJECT_HEADERS = {
+  "Content-Type": "application/gzip",
+  "Cache-Control": "private, max-age=31536000, immutable",
+};
+
+export class SupabaseImmutableStorage extends WriteOnceStorage {
+  constructor(
+    private readonly supabaseUrl: string,
+    private readonly serviceRoleKey: string,
+    // Looked up per call so tests that replace globalThis.fetch still apply.
+    private readonly fetcher: typeof fetch = (input, init) =>
+      fetch(input, init),
+  ) {
+    super();
+  }
+
+  private headers(): Record<string, string> {
+    return {
+      Authorization: `Bearer ${this.serviceRoleKey}`,
+      apikey: this.serviceRoleKey,
+    };
+  }
+
+  protected put(
+    path: string,
+    bytes: Uint8Array,
+    signal: AbortSignal,
+  ): Promise<Response> {
+    return this.fetcher(objectUrl(this.supabaseUrl, path), {
+      method: "POST",
+      headers: { ...this.headers(), ...OBJECT_HEADERS, "x-upsert": "false" },
+      // Deno 2.5's Linux DOM types narrow BodyInit more than the runtime.
+      body: bytes as BodyInit,
+      signal,
+    });
+  }
+
+  protected read(
+    path: string,
+    range: string,
+    signal: AbortSignal,
+  ): Promise<Response> {
+    return this.fetcher(objectUrl(this.supabaseUrl, path), {
+      headers: { ...this.headers(), Range: range },
+      signal,
+    });
+  }
+
+  protected async refusal(response: Response): Promise<Refusal> {
+    if (response.status === 409) {
+      await cancelBody(response);
+      return "exists";
+    }
+    const detail = await boundedResponseText(response, MAX_STORAGE_ERROR_BYTES);
+    return response.status === 400 && /already exists|duplicate/i.test(detail)
+      ? "exists"
+      : "failed";
+  }
+}
+
+export class GcsImmutableStorage extends WriteOnceStorage {
+  constructor(
+    private readonly bucket: string,
+    private readonly fetcher: typeof fetch = (input, init) =>
+      fetch(input, init),
+    private readonly tokens: AccessTokens = new MetadataAccessTokens(fetcher),
+  ) {
+    super();
+  }
+
+  private async send(
+    path: string,
+    init: RequestInit & { headers: Record<string, string> },
+    signal: AbortSignal,
+  ): Promise<Response> {
+    const token = await this.tokens.get(signal);
+    const response = await this.fetcher(gcsObjectUrl(this.bucket, path), {
+      ...init,
+      headers: { ...init.headers, Authorization: `Bearer ${token}` },
+      signal,
+    });
+    if (response.status === 401) this.tokens.invalidate(token);
+    return response;
+  }
+
+  protected put(
+    path: string,
+    bytes: Uint8Array,
+    signal: AbortSignal,
+  ): Promise<Response> {
+    return this.send(path, {
+      method: "PUT",
+      headers: {
+        ...OBJECT_HEADERS,
+        // ifGenerationMatch=0: only when no live object has this name.
+        "x-goog-if-generation-match": "0",
+      },
+      body: bytes as BodyInit,
+    }, signal);
+  }
+
+  protected read(
+    path: string,
+    range: string,
+    signal: AbortSignal,
+  ): Promise<Response> {
+    return this.send(path, { headers: { Range: range } }, signal);
+  }
+
+  protected async refusal(response: Response): Promise<Refusal> {
+    await cancelBody(response);
+    // 412 is the failed precondition. 409 is a write that raced another one.
+    if (response.status === 412 || response.status === 409) return "exists";
+    // The service account may create objects but not replace them, and
+    // Google does not say whether that is checked before the precondition.
+    return response.status === 403 ? "denied" : "failed";
   }
 }

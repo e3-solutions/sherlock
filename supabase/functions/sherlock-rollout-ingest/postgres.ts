@@ -116,6 +116,30 @@ export function edgeFunctionDatabaseUrl(databaseUrl: string): string {
   return url.toString();
 }
 
+export interface DatabaseClientOptions {
+  connectTimeoutSeconds?: number;
+  maxConnections?: number;
+}
+
+export function edgeFunctionDatabaseClient(
+  databaseUrl: string,
+  {
+    connectTimeoutSeconds = EDGE_FUNCTION_DATABASE_CONNECT_TIMEOUT_SECONDS,
+    maxConnections = EDGE_FUNCTION_DATABASE_POOL_MAX,
+  }: DatabaseClientOptions = {},
+): Sql {
+  return postgres(edgeFunctionDatabaseUrl(databaseUrl), {
+    prepare: false,
+    max: maxConnections,
+    idle_timeout: 5,
+    connect_timeout: connectTimeoutSeconds,
+    // The array-type lookup postgres.js runs on each new connection is
+    // not awaited, so a connection lost during it escapes as an
+    // unhandled rejection and kills the worker. Ingest uses no arrays.
+    fetch_types: false,
+  });
+}
+
 export function advisoryLockIdentity(
   attribution: Attribution,
   manifest: BatchManifest,
@@ -371,21 +395,10 @@ export class PostgresBatchRepository
 
   static connect(
     databaseUrl: string,
-    {
-      connectTimeoutSeconds = EDGE_FUNCTION_DATABASE_CONNECT_TIMEOUT_SECONDS,
-    }: { connectTimeoutSeconds?: number } = {},
+    options: DatabaseClientOptions = {},
   ): PostgresBatchRepository {
     return new PostgresBatchRepository(
-      postgres(edgeFunctionDatabaseUrl(databaseUrl), {
-        prepare: false,
-        max: EDGE_FUNCTION_DATABASE_POOL_MAX,
-        idle_timeout: 5,
-        connect_timeout: connectTimeoutSeconds,
-        // The array-type lookup postgres.js runs on each new connection is
-        // not awaited, so a connection lost during it escapes as an
-        // unhandled rejection and kills the worker. Ingest uses no arrays.
-        fetch_types: false,
-      }),
+      edgeFunctionDatabaseClient(databaseUrl, options),
     );
   }
 
