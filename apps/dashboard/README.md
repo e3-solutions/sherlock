@@ -46,6 +46,22 @@ objects.
   events seconds apart on opposite sides of a bucket boundary can credit twenty
   minutes. Silent work between observed events is not counted. This is a coarse
   presence estimate, not measured attention, continuous work, or CPU runtime.
+  The rail also shows estimated session time for the same window. It adds ten
+  minutes per session counted in the Agent, Subagent, and Unclassified stacks in
+  each bucket. For example, three observed sessions in one bucket contribute
+  ten minutes of active time and thirty minutes of session time. The estimate
+  can exceed 24 hours. Its ten-minute resolution leaves exact overlap and
+  execution duration unknown.
+  Hovering a person's row opens their rolling 24-hour breakdown. The session
+  time control also opens it with keyboard focus or touch. Hovering the chart
+  adds the current bucket's counts to the same card. The card highlights total
+  observed active hours and plots occupied minutes by hour in local time. The breakdown
+  splits active time into buckets with one or multiple observed sessions and
+  splits estimated session time by the three roles.
+  The Mostly solo tag requires one non-automated Agent and zero other sessions
+  in at least four of the last six completed buckets, with a peak of at most
+  two observed sessions. Daily reports count solo-agent minutes across the
+  entire UTC day using the same per-bucket rule.
 - UUIDv7 `native_item_id` values provide the original creation timestamp for
   response items copied into a later rollout. Envelope timestamps remain the
   fallback for event types without a stable native item ID. Canonical activity
@@ -169,10 +185,15 @@ objects.
 - Initial page load makes one `GET /api/flame` request and renders the complete
   144-bucket timeline as a single view. The graph never shrinks to a different
   preview window while the full aggregate is loading. People can be ranked in
-  the browser by active time, peak observed sessions in one bucket, canonical
-  prompt count, or distinct worker Subagent sessions. Ranking creates a product
+  the browser by observed active hours, work volume (estimated session time), peak
+  observed sessions in one bucket, canonical prompt count, or distinct worker
+  Subagent sessions. Ranking creates a product
   view over the adapted payload; it does not mutate the roster or source telemetry.
-  Active time is selected by default, and Name restores the source roster order.
+  The Rank by dropdown reorders the current timeline in place. Work volume is
+  selected by default. It ranks by the area under the uncapped
+  activity curve, the sum of session counts across buckets multiplied by ten
+  minutes. Equal work volume ranks by observed active time, then roster order.
+  Name restores the source roster order.
 
 ## Initial-load cache
 
@@ -361,6 +382,57 @@ database running, set `SHERLOCK_TEST_DATABASE_URL` and run pnpm test:postgres to
 execute the dashboard SQL and transaction-isolation/cancellation fixtures. These
 local tests do not replace an actual transaction-pool overlap and cancellation
 probe before a pooling configuration change.
+
+## Daily history
+
+The live UI reads `/api/dashboard-capabilities` to decide whether to show
+History and token ranking. Both default to hidden. A failed capabilities
+request leaves the live timeline available.
+
+Set `SHERLOCK_DAILY_HISTORY=canonical` on a configured dashboard to enable
+`/history` and `/api/daily-reports` for the last 14 completed UTC days.
+This is an explicit opt-in to sharing historical aggregates with the dashboard
+audience. Browser APIs have no built-in authentication. Apply the intended
+access policy at the edge before enabling history. Each day becomes available
+at 00:15 UTC. The service reads the existing Sherlock database one UTC day
+at a time, using the board's workspace and roster filters. Results include
+per-person session and active minutes, prompts and peak concurrency. A
+five-minute cache coalesces reads and expires so late evidence can be included.
+The selected date and the prior date are fetched for comparisons.
+A new database table or writable container volume is unnecessary.
+
+For a local preview, set `SHERLOCK_DAILY_MIRROR=bonaparte` and
+`SHERLOCK_DAILY_REPORT_DIR` to a persistent private directory. This mode
+binds to loopback and takes precedence over canonical history. Cloud Run
+ignores the local mirror and file settings. The mirror reads the public
+timeline aggregate on startup and hourly. A database connection is required
+for the live timeline, but the local history page can run independently.
+The latest roster governs each update. The mirror keeps per-person bucket
+coverage and revises overlapping buckets even on completed days. Evidence
+that arrives after its bucket rolls off requires a canonical history read.
+Older archives without per-person coverage can be viewed but are ineligible
+for delivery until a full window is captured.
+
+### Daily Slack ranking
+
+The ChatGPT automation is the only sender. The server never posts to Slack.
+Use `scripts/daily-agent-digest.mjs claim /absolute/archive` against one
+shared mirror archive. The prior UTC day is eligible after 00:15 UTC when
+all roster members have 144 buckets. Post only on `ready`. The returned
+order matches **Solo-agent time** in History. Use `ack /absolute/archive YYYY-MM-DD`
+after a confirmed post. On timeouts, HTTP 5xx or ambiguous delivery retain
+the claim until reconciled. Use `release /absolute/archive YYYY-MM-DD` only
+after confirming no message was delivered. Corrections never reset receipts.
+
+The loopback mirror can import operator-provided, per-person token snapshots
+from Sherlock's authenticated `query_usage` tool. Set
+`SHERLOCK_LOCAL_USAGE_FILE` to a JSON map keyed by `live` or UTC date.
+Each snapshot has `start` and `end` timestamps and a `people` map keyed by
+Sherlock person ID, with each value holding `knownTokens` and a `partial`
+flag for unknown total-token arithmetic. Live and History display the
+snapshot's own window. The selector ranks accepted token contributions and
+places missing values last. Imports are point-in-time reads and the mirror
+continues to collect timeline data on its own schedule.
 
 ## Railway deployment
 

@@ -1,6 +1,6 @@
 import { createProviderUsageSource } from "./src/server/provider-usage-source.js";
 import { createReadStream } from "node:fs";
-import { stat } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,6 +28,10 @@ import {
   selectJsonRepresentation,
 } from "./src/server/http-delivery.js";
 import { FreshnessCache } from "./src/server/freshness-cache.js";
+import { startDailyMirror } from "./src/server/daily-mirror.js";
+import {
+  createDailyReportArchive, createCanonicalHistory, isReportDate, priorReportDate,
+} from "./src/server/daily-reports.js";
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const DIST = path.join(ROOT, "dist");
@@ -35,6 +39,10 @@ const PORT = Number.parseInt(process.env.PORT ?? "8000", 10);
 const workspaceId = process.env.SHERLOCK_WORKSPACE_ID ?? "";
 const dashboardEmailDomain = process.env.SHERLOCK_DASHBOARD_EMAIL_DOMAIN ?? "";
 const databaseUrl = process.env.SUPABASE_DB_URL ?? "";
+// Local files must never be exposed by the hosted listener.
+const localMirror = !process.env.K_SERVICE && process.env.SHERLOCK_DAILY_MIRROR === "bonaparte"
+  && Boolean(process.env.SHERLOCK_DAILY_REPORT_DIR);
+const localUsageFile = localMirror && process.env.SHERLOCK_LOCAL_USAGE_FILE;
 const mcpToken = process.env.SHERLOCK_MCP_TOKEN ?? "";
 const mcpIdentitySecret = (process.env.SHERLOCK_IDENTITY_PASS_SECRET ?? "").trim();
 if (mcpIdentitySecret.length < IDENTITY_PASS_SECRET_MIN_LENGTH) {
@@ -98,6 +106,16 @@ const freshnessCache = source
 if (source) await source.reserveCapacity();
 cache?.start();
 freshnessCache?.start();
+const mirrorArchive = localMirror
+  ? createDailyReportArchive(process.env.SHERLOCK_DAILY_REPORT_DIR, "bonaparte-mirror")
+  : null;
+const dailyReports = mirrorArchive ?? (source && process.env.SHERLOCK_DAILY_HISTORY === "canonical"
+  ? createCanonicalHistory(source)
+  : null);
+const stopDailyReports = mirrorArchive && startDailyMirror({
+  archive: mirrorArchive,
+  log: (event) => console.log(JSON.stringify(event)),
+});
 const providerUsageSource = source ? createProviderUsageSource(source) : null;
 const searchSource = source ? createSherlockSearchSource(source) : null;
 const presenceSource = source
@@ -213,6 +231,69 @@ const server = createServer(async (request, response) => {
     const invalid = configurationStatus();
     const receipt = invalid ?? cache.readiness();
     sendJson(response, receipt.status === "ok" ? 200 : 503, receipt);
+    return;
+  }
+
+  if (url.pathname === "/api/dashboard-capabilities") {
+    sendJson(response, 200, { history: Boolean(dailyReports), tokens: Boolean(localUsageFile) });
+    return;
+  }
+
+  if (url.pathname === "/api/daily-reports") {
+    if (!dailyReports) {
+      sendJson(response, 404, { error: "daily_reports_disabled" });
+      return;
+    }
+    const date = url.searchParams.get("date");
+    if (date !== null && !isReportDate(date)) {
+      sendJson(response, 400, { error: "daily_report_invalid_date" });
+      return;
+    }
+    try {
+      const dates = await dailyReports.dates();
+      const selected = date ?? dates[0];
+      const report = selected && dates.includes(selected) ? await dailyReports.read(selected) : null;
+      if (selected && !report) {
+        sendJson(response, 404, { error: "daily_report_not_found" });
+        return;
+      }
+      const previousDate = report && priorReportDate(report.date);
+      if (request.aborted || response.destroyed) return;
+      const previous = dates.includes(previousDate)
+        ? await dailyReports.read(previousDate).catch(() => null)
+        : null;
+      const hasFullDay = (value) => value && value.coverage?.capturedBuckets === 144 &&
+        (value.coverage.evidence !== "production_timeline_mirror" ||
+          value.people.every(person => person.capturedBuckets === 144));
+      const previousTotals = hasFullDay(report) && hasFullDay(previous) ? previous.totals : null;
+      sendJson(response, 200, { dates, report, previousTotals });
+    } catch {
+      sendJson(response, 503, { error: "daily_reports_unavailable" });
+    }
+    return;
+  }
+
+  if (url.pathname === "/api/local-token-usage") {
+    if (!localUsageFile) {
+      sendJson(response, 404, { error: "token_snapshot_unavailable" });
+      return;
+    }
+    const date = url.searchParams.get("date");
+    if (date !== null && !isReportDate(date)) {
+      sendJson(response, 400, { error: "daily_report_invalid_date" });
+      return;
+    }
+    try {
+      const snapshots = JSON.parse(await readFile(localUsageFile, "utf8"));
+      const snapshot = snapshots[date ?? "live"];
+      if (!snapshot) {
+        sendJson(response, 404, { error: "token_snapshot_unavailable" });
+        return;
+      }
+      sendJson(response, 200, snapshot);
+    } catch {
+      sendJson(response, 503, { error: "token_snapshot_unavailable" });
+    }
     return;
   }
 
@@ -343,7 +424,7 @@ const server = createServer(async (request, response) => {
     return;
   }
 
-  if (url.pathname === "/" || url.pathname === "/flame") {
+  if (url.pathname === "/" || url.pathname === "/flame" || url.pathname === "/history") {
     await sendFile(response, path.join(DIST, "index.html"), "no-cache");
     return;
   }
@@ -362,7 +443,7 @@ const server = createServer(async (request, response) => {
   sendJson(response, 404, { error: "not_found" });
 });
 
-server.listen(PORT, "0.0.0.0", () => {
+server.listen(PORT, localMirror ? "127.0.0.1" : "0.0.0.0", () => {
   console.log(JSON.stringify({ event: "dashboard_listening", port: PORT }));
 });
 
@@ -371,6 +452,8 @@ async function shutdown(signal) {
   const drained = new Promise((resolve) => server.close(resolve));
   await cache?.close();
   await freshnessCache?.close();
+  await stopDailyReports?.();
+  dailyReports?.close?.();
   await drained;
   await mcpProtocol?.close();
   await excerptAuditWriter?.close();

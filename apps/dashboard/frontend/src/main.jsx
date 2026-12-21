@@ -8,4 +8,10 @@ import "@fontsource/geist-sans/latin-700.css";
 import App from "./App.jsx";
 import "./styles.css";
 
-createRoot(document.getElementById("root")).render(<App />);
+const root = createRoot(document.getElementById("root"));
+const history = window.location.pathname === "/history";
+if (!history) root.render(<App />);
+fetch("/api/dashboard-capabilities", { cache: "no-store" })
+  .then(response => response.ok ? response.json() : {})
+  .catch(() => ({}))
+  .then(capabilities => root.render(<App capabilities={capabilities} />));
