@@ -31,6 +31,7 @@ Each can read only its own secrets.
 | `sherlock-supabase-service-role-key` | `SUPABASE_SERVICE_ROLE_KEY` | worker, only for the raw storage fallback |
 | `sherlock-github-token` | `GITHUB_TOKEN` | worker |
 
+| `sherlock-heartbeat-cloudsql-password` | none | password of `heartbeat_leaf_login`, for e3-heartbeat (still on Supabase) |
 | `sherlock-cloudsql-{postgres,worker-login,ingest-login,replication}-password` | none | people and scripts, for direct logins |
 | `sherlock-dashboard-db-url`, `sherlock-worker-db-url` | none | unused: the old Supabase URLs |
 
@@ -54,9 +55,10 @@ The other settings are plain env vars on each service.
 
 ## What Supabase still does
 
-- **Relays uploads.** Collectors store the `supabase.co` ingest URL, so both Edge
-  Functions forward every request to `sherlock-ingest` (`SHERLOCK_RELAY_URL`). They
-  must stay until every machine has a new URL.
+- **Relays uploads.** Collectors installed before the move saved the `supabase.co`
+  ingest URL, so both Edge Functions forward every request to `sherlock-ingest`
+  (`SHERLOCK_RELAY_URL`). They must stay until every machine runs a collector that
+  replaces that URL (`MOVED_ENDPOINTS` in the collector's `config.py`).
 - **Holds a live copy of the rows** for the Sixty Four dashboard, e3-heartbeat and
   Sesh. The logical replication `sherlock_back` ("undo sync") sends every change from
   Cloud SQL to Supabase and is also the way back. Nothing may write to the Supabase
@@ -183,7 +185,9 @@ set` and `unset` roll every function in the project.
    and only then `supabase secrets unset SHERLOCK_PAUSED --project-ref psmuyotyyojrkojycyzz`.
    The other way round, the old functions write to the old database in between.
    Check that a POST to the old URL commits on the new side and that queues drain.
-7. Change the default URL in `install.sh` and `install-claude.sh` and roll it out.
+7. Ship the new address: new installs get it from `install.sh` and `install-claude.sh`,
+   installed machines from `MOVED_ENDPOINTS` in the collector's `config.py`, through the
+   `sherlock` pin in jolly-roger. An update never rewrites the saved URL.
    Point the capture alert that calls `sherlock-collector-activity` at the new
    host too. Keep the Supabase project and the relay until the old URL gets no
    more requests.
@@ -225,6 +229,12 @@ Undo:
 `bonaparte.e3g.ai/*` and forwards everything to the Cloud Run URL. Responses
 carry `X-Sherlock-Origin: gcp`. Deploy it with `npx wrangler@4 deploy` from that
 folder.
+
+`ingest.sherlock.e3g.ai` is the upload address. The Worker `sherlock-ingest-edge`
+(`infra/cloudflare/ingest-edge/`) owns it as a custom domain, so Cloudflare keeps its
+DNS record and certificate, and forwards the two ingest paths and `/health` to
+`sherlock-ingest`. Machines save this address: to move ingest again, change `ORIGIN`
+there and deploy that folder.
 
 ## Rollback
 

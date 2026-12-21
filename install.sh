@@ -4,7 +4,7 @@ set -eu
 
 REPO_ROOT=$(CDPATH= cd "$(dirname "$0")" && pwd)
 MARKETPLACE_ROOT=${SHERLOCK_MARKETPLACE_ROOT:-$REPO_ROOT}
-DEFAULT_ENDPOINT="https://psmuyotyyojrkojycyzz.supabase.co/functions/v1/sherlock-rollout-ingest"
+DEFAULT_ENDPOINT="https://ingest.sherlock.e3g.ai/functions/v1/sherlock-rollout-ingest"
 CODEX_HOME=${CODEX_HOME:-"$HOME/.codex"}
 PYTHON_BIN=${PYTHON_BIN:-python3}
 NAME=""

@@ -38,6 +38,14 @@ class CollectorConfig:
 
 GITHUB_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}$")
 APPROVED_EMAIL_DOMAINS = frozenset({"e3group.ai", "sixtyfour.ai"})
+# Ingest left Supabase on 2026-12-21, and the old address only relays. Updates keep
+# the address saved in collector.json (Jolly Roger verifies that they do), so an
+# installed collector moves here instead, without rewriting that file.
+MOVED_ENDPOINTS = {
+    "https://psmuyotyyojrkojycyzz.supabase.co/functions/v1/sherlock-rollout-ingest": (
+        "https://ingest.sherlock.e3g.ai/functions/v1/sherlock-rollout-ingest"
+    ),
+}
 
 
 def default_codex_home() -> Path:
@@ -259,4 +267,5 @@ def load_config(
             raise ConfigurationError(
                 "SHERLOCK_INSTALLATION_ID must match the installed collector installation_id"
             )
-    return CollectorConfig(validate_endpoint(endpoint), identity)
+    endpoint = validate_endpoint(endpoint)
+    return CollectorConfig(MOVED_ENDPOINTS.get(endpoint, endpoint), identity)

@@ -1,0 +1,9 @@
+{
+  "name": "sherlock-ingest-edge",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-01",
+  "account_id": "50da8ae99d9ea0fb46c24b48d96cbb0a",
+  "workers_dev": false,
+  "routes": [{ "pattern": "ingest.sherlock.e3g.ai", "custom_domain": true }],
+  "vars": { "ORIGIN": "https://sherlock-ingest-332428448562.us-east4.run.app" }
+}

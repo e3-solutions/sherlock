@@ -669,6 +669,27 @@ class ConfigurationTests(unittest.TestCase):
 
             self.assertEqual(loaded.endpoint, "https://example.test/ingest")
 
+    def test_saved_supabase_endpoint_moves_without_rewriting_the_config(self):
+        old = (
+            "https://psmuyotyyojrkojycyzz.supabase.co"
+            "/functions/v1/sherlock-rollout-ingest"
+        )
+        new = "https://ingest.sherlock.e3g.ai/functions/v1/sherlock-rollout-ingest"
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / "collector.json"
+            path.write_text(
+                json.dumps({"endpoint": old, **IDENTITY_CONFIG}), encoding="utf-8"
+            )
+            path.chmod(0o600)
+            before = path.read_bytes()
+            with patch.dict(os.environ, {}, clear=True):
+                self.assertEqual(load_config(path).endpoint, new)
+            self.assertEqual(path.read_bytes(), before)
+        for installer in ("install.sh", "install-claude.sh"):
+            self.assertIn(
+                f'DEFAULT_ENDPOINT="{new}"', (ROOT / installer).read_text()
+            )
+
     def test_installer_copies_runtime_and_writes_identity_only_config(self):
         with TemporaryDirectory() as temporary:
             codex_home = Path(temporary) / "codex"
