@@ -29,9 +29,8 @@ import {
 } from "./src/server/http-delivery.js";
 import { FreshnessCache } from "./src/server/freshness-cache.js";
 import { startDailyMirror } from "./src/server/daily-mirror.js";
-import { createDailySlackAlert, startDailyDigestDelivery } from "./src/server/daily-digest.js";
 import {
-  createDailyReportArchive, isReportDate, priorReportDate, startDailyReports,
+  createDailyReportArchive, createCanonicalHistory, isReportDate, priorReportDate,
 } from "./src/server/daily-reports.js";
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -40,11 +39,10 @@ const PORT = Number.parseInt(process.env.PORT ?? "8000", 10);
 const workspaceId = process.env.SHERLOCK_WORKSPACE_ID ?? "";
 const dashboardEmailDomain = process.env.SHERLOCK_DASHBOARD_EMAIL_DOMAIN ?? "";
 const databaseUrl = process.env.SUPABASE_DB_URL ?? "";
-const dailyReportDirectory = process.env.SHERLOCK_DAILY_REPORT_DIR;
-const dailySlackWebhook = process.env.SHERLOCK_DAILY_SLACK_WEBHOOK_URL;
-const dailySlackMention = process.env.SHERLOCK_DAILY_SLACK_MENTION_ID;
-const mirrorDailyReports = process.env.SHERLOCK_DAILY_MIRROR === "bonaparte";
-const localUsageFile = process.env.SHERLOCK_LOCAL_USAGE_FILE;
+// Local files must never be exposed by the hosted listener.
+const localMirror = !process.env.K_SERVICE && process.env.SHERLOCK_DAILY_MIRROR === "bonaparte"
+  && Boolean(process.env.SHERLOCK_DAILY_REPORT_DIR);
+const localUsageFile = localMirror && process.env.SHERLOCK_LOCAL_USAGE_FILE;
 const mcpToken = process.env.SHERLOCK_MCP_TOKEN ?? "";
 const mcpIdentitySecret = (process.env.SHERLOCK_IDENTITY_PASS_SECRET ?? "").trim();
 if (mcpIdentitySecret.length < IDENTITY_PASS_SECRET_MIN_LENGTH) {
@@ -108,24 +106,16 @@ const freshnessCache = source
 if (source) await source.reserveCapacity();
 cache?.start();
 freshnessCache?.start();
-const dailyReports = dailyReportDirectory && (mirrorDailyReports || source)
-  ? createDailyReportArchive(dailyReportDirectory, mirrorDailyReports ? "bonaparte-mirror" : workspaceId)
+const mirrorArchive = localMirror
+  ? createDailyReportArchive(process.env.SHERLOCK_DAILY_REPORT_DIR, "bonaparte-mirror")
   : null;
-const logDailyReport = (event) => console.log(JSON.stringify(event));
-const stopDailyReports = !dailyReports ? null
-  : mirrorDailyReports ? startDailyMirror({ archive: dailyReports, log: logDailyReport })
-  : startDailyReports({
-      archive: dailyReports,
-      source,
-      log: logDailyReport,
-    });
-const stopDailyDigestDelivery = dailyReports && dailySlackWebhook
-  ? startDailyDigestDelivery({
-      archive: dailyReports,
-      alert: createDailySlackAlert(dailySlackWebhook, dailySlackMention),
-      log: logDailyReport,
-    })
-  : null;
+const dailyReports = mirrorArchive ?? (source && process.env.SHERLOCK_DAILY_HISTORY === "canonical"
+  ? createCanonicalHistory(source)
+  : null);
+const stopDailyReports = mirrorArchive && startDailyMirror({
+  archive: mirrorArchive,
+  log: (event) => console.log(JSON.stringify(event)),
+});
 const providerUsageSource = source ? createProviderUsageSource(source) : null;
 const searchSource = source ? createSherlockSearchSource(source) : null;
 const presenceSource = source
@@ -244,6 +234,11 @@ const server = createServer(async (request, response) => {
     return;
   }
 
+  if (url.pathname === "/api/dashboard-capabilities") {
+    sendJson(response, 200, { history: Boolean(dailyReports), tokens: Boolean(localUsageFile) });
+    return;
+  }
+
   if (url.pathname === "/api/daily-reports") {
     if (!dailyReports) {
       sendJson(response, 404, { error: "daily_reports_disabled" });
@@ -257,14 +252,19 @@ const server = createServer(async (request, response) => {
     try {
       const dates = await dailyReports.dates();
       const selected = date ?? dates[0];
-      const report = selected ? await dailyReports.read(selected) : null;
+      const report = selected && dates.includes(selected) ? await dailyReports.read(selected) : null;
       if (selected && !report) {
         sendJson(response, 404, { error: "daily_report_not_found" });
         return;
       }
-      const previous = report ? await dailyReports.read(priorReportDate(report.date)) : null;
-      const hasFullDay = (value) => value && (value.coverage?.capturedBuckets === undefined ||
-        value.coverage.capturedBuckets === value.coverage.expectedBuckets);
+      const previousDate = report && priorReportDate(report.date);
+      if (request.aborted || response.destroyed) return;
+      const previous = dates.includes(previousDate)
+        ? await dailyReports.read(previousDate).catch(() => null)
+        : null;
+      const hasFullDay = (value) => value && value.coverage?.capturedBuckets === 144 &&
+        (value.coverage.evidence !== "production_timeline_mirror" ||
+          value.people.every(person => person.capturedBuckets === 144));
       const previousTotals = hasFullDay(report) && hasFullDay(previous) ? previous.totals : null;
       sendJson(response, 200, { dates, report, previousTotals });
     } catch {
@@ -274,7 +274,7 @@ const server = createServer(async (request, response) => {
   }
 
   if (url.pathname === "/api/local-token-usage") {
-    if (!mirrorDailyReports || !dailyReports || !localUsageFile) {
+    if (!localUsageFile) {
       sendJson(response, 404, { error: "token_snapshot_unavailable" });
       return;
     }
@@ -443,7 +443,7 @@ const server = createServer(async (request, response) => {
   sendJson(response, 404, { error: "not_found" });
 });
 
-server.listen(PORT, dailyReportDirectory ? "127.0.0.1" : "0.0.0.0", () => {
+server.listen(PORT, localMirror ? "127.0.0.1" : "0.0.0.0", () => {
   console.log(JSON.stringify({ event: "dashboard_listening", port: PORT }));
 });
 
@@ -452,8 +452,8 @@ async function shutdown(signal) {
   const drained = new Promise((resolve) => server.close(resolve));
   await cache?.close();
   await freshnessCache?.close();
-  await stopDailyDigestDelivery?.();
   await stopDailyReports?.();
+  dailyReports?.close?.();
   await drained;
   await mcpProtocol?.close();
   await excerptAuditWriter?.close();

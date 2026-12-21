@@ -52,7 +52,7 @@ function timelineFreshness(data, now) {
   };
 }
 
-function LiveTimeline() {
+function LiveTimeline({ tokens }) {
   const [data, setData] = useState(null);
   const [state, setState] = useState("loading");
   const [message, setMessage] = useState("");
@@ -178,7 +178,7 @@ function LiveTimeline() {
   if (!data && state === "loading") {
     return (
       <>
-        <PortalHeader rankBy={rankBy} onRankChange={setRankBy} />
+        <PortalHeader tokens={tokens} rankBy={rankBy} onRankChange={setRankBy} />
         <div className="load-state" role="status">Loading timeline</div>
       </>
     );
@@ -187,7 +187,7 @@ function LiveTimeline() {
   if (!data) {
     return (
       <>
-        <PortalHeader rankBy={rankBy} onRankChange={setRankBy} />
+        <PortalHeader tokens={tokens} rankBy={rankBy} onRankChange={setRankBy} />
         <div className="load-state" role="alert">
           <span>Timeline unavailable</span>
           <button type="button" onClick={load}>Retry</button>
@@ -208,6 +208,7 @@ function LiveTimeline() {
   return (
     <>
       <PortalHeader
+        tokens={tokens}
         rankBy={rankBy}
         onRankChange={setRankBy}
         showScaleToggle={hasOutliers}
@@ -241,15 +242,19 @@ function LiveTimeline() {
   );
 }
 
-export default function App() {
+export default function App({ capabilities = {} }) {
   const history = window.location.pathname === "/history";
+  if (!capabilities.history) {
+    return history ? <p>History is unavailable. <a href="/">Return to live timeline</a></p>
+      : <LiveTimeline tokens={false} />;
+  }
   return (
     <>
       <nav className="dashboard-views" aria-label="Dashboard views">
         <a href="/" aria-current={history ? undefined : "page"}>Live timeline</a>
         <a href="/history" aria-current={history ? "page" : undefined}>History</a>
       </nav>
-      {history ? <DailyHistory /> : <LiveTimeline />}
+      {history ? <DailyHistory tokens={capabilities.tokens} /> : <LiveTimeline tokens={capabilities.tokens} />}
     </>
   );
 }
@@ -284,7 +289,7 @@ function TimelineFreshness({ data, state, message }) {
   );
 }
 
-function PortalHeader({ rankBy, onRankChange, showScaleToggle, showFullScale, onScaleToggle }) {
+function PortalHeader({ tokens, rankBy, onRankChange, showScaleToggle, showFullScale, onScaleToggle }) {
   return (
     <header className="portal-header">
       <div className="portal-header__top">
@@ -310,6 +315,7 @@ function PortalHeader({ rankBy, onRankChange, showScaleToggle, showFullScale, on
       </div>
       <aside className="portal-header__legend" aria-label="Timeline legend">
         <SemanticLegend
+          tokens={tokens}
           rankBy={rankBy}
           onRankChange={onRankChange}
           showCappedKey={showScaleToggle && !showFullScale}
@@ -319,7 +325,7 @@ function PortalHeader({ rankBy, onRankChange, showScaleToggle, showFullScale, on
   );
 }
 
-function SemanticLegend({ rankBy, onRankChange, showCappedKey }) {
+function SemanticLegend({ tokens, rankBy, onRankChange, showCappedKey }) {
   return (
     <div className="flame-legends">
       <ul className="flame-status-legend" aria-label="Activity recency legend">
@@ -339,7 +345,7 @@ function SemanticLegend({ rankBy, onRankChange, showCappedKey }) {
       <label className="flame-rank-selector">
         <span>Rank by</span>
         <select className="rank-select" value={rankBy} onChange={(event) => onRankChange(event.target.value)}>
-          {PERSON_RANK_OPTIONS.map((option) => (
+          {PERSON_RANK_OPTIONS.filter(option => tokens || option.value !== "observed-tokens").map((option) => (
             <option key={option.value} value={option.value}>{option.label}</option>
           ))}
         </select>

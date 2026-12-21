@@ -41,9 +41,8 @@ const digestColumns = [
   { key: "peak", label: "Peak sessions", description: "Highest number of observed sessions in one ten-minute bucket during this report." },
 ];
 
-function HistoryTable({ report }) {
+function HistoryTable({ report, rank, setRank, tokens }) {
   const [help, setHelp] = useState(null);
-  const [rank, setRank] = useState("sessionMinutes");
   const tokenRank = rank === "observedTokens";
   const tokenResult = useObservedTokens(tokenRank, report.date);
   const tokenSnapshot = tokenResult?.snapshot;
@@ -63,7 +62,7 @@ function HistoryTable({ report }) {
         }}>
           <option value="sessionMinutes">Work volume</option>
           <option value="soloAgentMinutes">Solo-agent time</option>
-          <option value="observedTokens">Observed tokens</option>
+          {tokens && <option value="observedTokens">Observed tokens</option>}
           <option value="activeMinutes">Observed active hours</option>
           <option value="multipleSessionMinutes">Multi-session time</option>
           <option value="prompts">Prompts</option>
@@ -106,7 +105,11 @@ function HistoryTable({ report }) {
           <tbody>
             {people.map((person) => (
               <tr key={person.id}>
-                <th scope="row">{person.name}</th>
+                <th scope="row">{person.name}
+                  {person.capturedBuckets < report.coverage?.expectedBuckets && (
+                    <small> · {person.capturedBuckets} buckets captured</small>
+                  )}
+                </th>
                 <td>{formatMinutes(person.activeMinutes)}</td>
                 <td>{formatMinutes(person.multipleSessionMinutes)}</td>
                 <td>{formatMinutes(person.sessionMinutes)}</td>
@@ -130,7 +133,8 @@ function HistoryTable({ report }) {
   );
 }
 
-export default function DailyHistory() {
+export default function DailyHistory({ tokens = false }) {
+  const [rank, setRank] = useState("sessionMinutes");
   const [date, setDate] = useState(() => new URLSearchParams(window.location.search).get("date") ?? "");
   const [archive, setArchive] = useState(null);
   const [status, setStatus] = useState("loading");
@@ -195,7 +199,9 @@ export default function DailyHistory() {
           {report.date === latest && <p role="status">Latest report · {report.date} UTC</p>}
           {report.coverage?.evidence === "production_timeline_mirror" && (
             <p className="daily-history-note">
-              Production timeline · {report.coverage.capturedBuckets} of {report.coverage.expectedBuckets} buckets captured
+              Production timeline · {report.people.some(person => person.capturedBuckets === undefined)
+                ? "Legacy snapshot · Per-person coverage unknown"
+                : `Minimum coverage per person ${report.coverage.capturedBuckets} of ${report.coverage.expectedBuckets} buckets`}
               {report.coverage.capturedBuckets < report.coverage.expectedBuckets ? " · Partial day" : ""}
             </p>
           )}
@@ -205,7 +211,7 @@ export default function DailyHistory() {
           {archive.previousTotals && (
             <p>Change from prior day · {formatChange(report.totals.activeMinutes - archive.previousTotals.activeMinutes)} active time · {formatChange(report.totals.sessionMinutes - archive.previousTotals.sessionMinutes)} session time</p>
           )}
-          <HistoryTable key={report.date} report={report} />
+          <HistoryTable report={report} rank={rank} setRank={setRank} tokens={tokens} />
         </>
       )}
     </section>

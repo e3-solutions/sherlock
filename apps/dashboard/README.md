@@ -385,50 +385,44 @@ probe before a pooling configuration change.
 
 ## Daily history
 
-Set `SHERLOCK_DAILY_REPORT_DIR` to a persistent directory on a development
-instance with its test database configured. This enables the recorder, the
-`/history` view, and the read-only `/api/daily-reports` endpoint. The server
-binds to loopback while the archive is configured. Each UTC day is eligible
-at 00:15 UTC the following day. The recorder checks on startup and every five
-minutes, resumes gaps after the first recorded date, and atomically stores
-one JSON file per date in the workspace's directory.
+The live UI reads `/api/dashboard-capabilities` to decide whether to show
+History and token ranking. Both default to hidden. A failed capabilities
+request leaves the live timeline available.
 
-Reports include per-person active minutes, minutes in buckets with multiple
-observed sessions, estimated session minutes by role, and prompt counts.
-History column headers explain each metric on hover, focus, or click.
-History compares totals with the previous calendar day when both reports
-exist. Archived reports reflect the evidence available at capture. The stored
-fields exclude prompt content, transcript excerpts, and snapshot tokens.
+Set `SHERLOCK_DAILY_HISTORY=canonical` on a configured dashboard to enable
+`/history` and `/api/daily-reports` for the last 14 completed UTC days.
+This is an explicit opt-in to sharing historical aggregates with the dashboard
+audience. Browser APIs have no built-in authentication. Apply the intended
+access policy at the edge before enabling history. Each day becomes available
+at 00:15 UTC. The service reads the existing Sherlock database one UTC day
+at a time, using the board's workspace and roster filters. Results include
+per-person session and active minutes, prompts and peak concurrency. A
+five-minute cache coalesces reads and expires so late evidence can be included.
+The selected date and the prior date are fetched for comparisons.
+A new database table or writable container volume is unnecessary.
 
-For a development preview with real data, set `SHERLOCK_DAILY_MIRROR=bonaparte`
-with `SHERLOCK_DAILY_REPORT_DIR`. The loopback server then fetches the public
-production timeline aggregate on startup and hourly. It stores a compact
-rolling snapshot and separate UTC-day reports in the `bonaparte-mirror` archive.
-Overlapping reads fill the midnight boundary. Days show their captured bucket
-count, and prior-day comparisons require two full windows. Dates older than
-the source's rolling window require a separate aggregate backfill. This mode
-uses the timeline API and works without a database URL.
+For a local preview, set `SHERLOCK_DAILY_MIRROR=bonaparte` and
+`SHERLOCK_DAILY_REPORT_DIR` to a persistent private directory. This mode
+binds to loopback and takes precedence over canonical history. Cloud Run
+ignores the local mirror and file settings. The mirror reads the public
+timeline aggregate on startup and hourly. A database connection is required
+for the live timeline, but the local history page can run independently.
+The latest roster governs each update. The mirror keeps per-person bucket
+coverage and revises overlapping buckets even on completed days. Evidence
+that arrives after its bucket rolls off requires a canonical history read.
+Older archives without per-person coverage can be viewed but are ineligible
+for delivery until a full window is captured.
 
 ### Daily Slack ranking
 
-Choose **Solo-agent time** in History to see the digest order. Bonaparte ranks
-the entire roster by solo-agent minutes, then session time and active time.
-The service checks the previous UTC date after 00:15 UTC and posts when all
-144 buckets are archived. The message includes the date, a Slack mention, and
-each person’s solo-agent time, active time, session time, and peak sessions.
-
-To enable delivery in either archive mode, configure
-`SHERLOCK_DAILY_SLACK_WEBHOOK_URL` for the approved channel and
-`SHERLOCK_DAILY_SLACK_MENTION_ID` for the person to notify. Keep the webhook
-in runtime secret storage. The archive records a delivery claim and a receipt
-per date. A confirmed Slack rejection releases the claim for retry. An
-uncertain send retains the claim for reconciliation before another attempt.
-Hosted history needs durable storage and authenticated access to the archive.
-
-`scripts/daily-agent-digest.mjs` exposes the same digest and delivery claim
-for a ChatGPT automation using the mirror archive. Use `claim` before posting
-and `ack` after Slack confirms; use `release` only after verifying that no
-message was posted.
+The ChatGPT automation is the only sender. The server never posts to Slack.
+Use `scripts/daily-agent-digest.mjs claim /absolute/archive` against one
+shared mirror archive. The prior UTC day is eligible after 00:15 UTC when
+all roster members have 144 buckets. Post only on `ready`. The returned
+order matches **Solo-agent time** in History. Use `ack /absolute/archive YYYY-MM-DD`
+after a confirmed post. On timeouts, HTTP 5xx or ambiguous delivery retain
+the claim until reconciled. Use `release /absolute/archive YYYY-MM-DD` only
+after confirming no message was delivered. Corrections never reset receipts.
 
 The loopback mirror can import operator-provided, per-person token snapshots
 from Sherlock's authenticated `query_usage` tool. Set

@@ -5,7 +5,8 @@ import { isSoloAgentBucket } from "../shared/single-agent-window.js";
 
 const DAY_MS = 86_400_000;
 const RECORD_DELAY_MS = 15 * 60_000;
-const RETRY_INTERVAL_MS = 5 * 60_000;
+const HISTORY_DAYS = 14;
+const CACHE_MS = 5 * 60_000;
 const BUCKET_MINUTES = 10;
 const BUCKET_COUNT = DAY_MS / (BUCKET_MINUTES * 60_000);
 
@@ -165,38 +166,40 @@ export function createDailyReportArchive(directory, workspaceId) {
   };
 }
 
-export function startDailyReports({ archive, source, log }) {
+// The canonical database is the durable store. Keep at most one history read
+// in flight per instance so date changes cannot consume both shared clients.
+export function createCanonicalHistory(source, clock = Date.now) {
+  const cache = new Map();
   const controller = new AbortController();
   let pending;
-  async function record() {
-    const due = dueReportDate();
-    if (!due) return;
-    const [latest] = await archive.dates();
-    const date = latest && latest < due
-      ? new Date(Date.parse(latest) + DAY_MS).toISOString().slice(0, 10)
-      : due;
-    if (!await archive.read(date)) {
-      const end = new Date(Date.parse(date) + DAY_MS);
-      const timeline = await source.fetchDay({ now: end, signal: controller.signal });
-      if (controller.signal.aborted) return;
-      const report = makeDailyReport(date, timeline);
-      if (await archive.save(report)) log({ event: "daily_report_recorded", date, ...report.totals });
+  function dates() {
+    const now = clock();
+    const last = Math.floor((now - RECORD_DELAY_MS) / DAY_MS) * DAY_MS - DAY_MS;
+    return Array.from({ length: HISTORY_DAYS }, (_, i) =>
+      new Date(last - i * DAY_MS).toISOString().slice(0, 10));
+  }
+  async function read(date) {
+    const available = dates();
+    if (!available.includes(date)) return null;
+    for (const [day, entry] of cache) {
+      if (entry.expires <= clock() || !available.includes(day)) cache.delete(day);
     }
-  }
-  function tick() {
-    if (pending) return;
-    pending = record().catch((error) => {
-      if (!controller.signal.aborted) {
-        log({ event: "daily_report_failed", code: error.code ?? "daily_report_unavailable" });
-      }
+    if (cache.has(date)) return cache.get(date).report;
+    if (pending) {
+      if (pending.date === date) return pending.promise;
+      // Serialize different dates while sharing identical requests.
+      await pending.promise.catch(() => {});
+      return read(date);
+    }
+    controller.signal.throwIfAborted();
+    const now = new Date(Date.parse(date) + DAY_MS);
+    const promise = source.fetchDay({ now, signal: controller.signal }).then((timeline) => {
+      const report = makeDailyReport(date, timeline, new Date(clock()));
+      cache.set(date, { report, expires: clock() + CACHE_MS });
+      return report;
     }).finally(() => { pending = undefined; });
+    pending = { date, promise };
+    return promise;
   }
-  tick();
-  const timer = setInterval(tick, RETRY_INTERVAL_MS);
-  timer.unref();
-  return async () => {
-    clearInterval(timer);
-    controller.abort();
-    await pending;
-  };
+  return { dates, read, close: () => controller.abort() };
 }

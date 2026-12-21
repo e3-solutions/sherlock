@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { buildMirroredDays, compactTimeline } from "./daily-mirror.js";
+import { buildMirroredDays, compactTimeline, updateMirror } from "./daily-mirror.js";
 
 function snapshot(start, agentCount) {
   return compactTimeline({
@@ -32,4 +32,33 @@ it("joins overlapping reads at midnight without counting shared buckets twice", 
   expect(complete.totals.sessionMinutes).toBe(2840);
   expect(today.coverage.capturedBuckets).toBe(4);
   expect(today.totals.sessionMinutes).toBe(80);
+});
+
+it("uses the latest roster and does not credit missing buckets to a new person", () => {
+  const previous = snapshot("2026-12-18T23:40:00Z", 1);
+  const current = snapshot("2026-12-19T00:40:00Z", 1);
+  current.people[0].id = "new";
+  const [report] = buildMirroredDays(previous, current);
+  expect(report.people.map(person => person.id)).toEqual(["new"]);
+  expect(report.people[0].capturedBuckets).toBe(140);
+  expect(report.coverage.capturedBuckets).toBe(140);
+});
+
+it("keeps the rolled-off prefix and reconciles late evidence on every overlapping read", async () => {
+  const reports = new Map();
+  let last;
+  const archive = {
+    read: async date => reports.get(date),
+    save: async day => reports.set(day.date, day),
+    readMirrorSnapshot: async () => last,
+    saveMirrorSnapshot: async value => { last = JSON.parse(JSON.stringify(value)); },
+  };
+  await updateMirror(archive, snapshot("2026-12-19T00:00:00Z", 1));
+  await updateMirror(archive, snapshot("2026-12-19T01:00:00Z", 2));
+  await updateMirror(archive, snapshot("2026-12-19T02:00:00Z", 3));
+  const day = reports.get("2026-12-19");
+  expect(day.coverage.capturedBuckets).toBe(144);
+  expect(day.totals.sessionMinutes).toBe(60 + 120 + 1320 * 3);
+  await updateMirror(archive, snapshot("2026-12-21T02:00:00Z", 0));
+  expect(reports.get("2026-12-21").coverage.capturedBuckets).toBe(132);
 });

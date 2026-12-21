@@ -571,6 +571,7 @@ input { font: inherit; }
 .dashboard-views a { color: var(--flame-muted); }
 .dashboard-views a[aria-current="page"] { color: var(--flame-ink); }
 
+.daily-history { min-height: 0; overflow-y: auto; }
 .daily-history header {
   display: flex;
   align-items: center;

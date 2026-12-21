@@ -56,7 +56,7 @@ it("ranks a daily report by observed tokens and keeps missing counts visible", a
     } : { dates: [date], report },
   })));
   try {
-    render(<DailyHistory />);
+    render(<DailyHistory tokens />);
     const rank = await screen.findByLabelText("Rank by");
     fireEvent.change(rank, { target: { value: "observedTokens" } });
     expect(await screen.findByText("1,200 (partial)")).toBeVisible();
@@ -64,6 +64,32 @@ it("ranks a daily report by observed tokens and keeps missing counts visible", a
     expect(rows[1]).toHaveTextContent("Second");
     expect(rows[2]).toHaveTextContent("Unavailable");
   } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("preserves ranking across dates and hides unavailable token sorting", async () => {
+  const dates = ["2026-12-19", "2026-12-18"];
+  vi.stubGlobal("fetch", vi.fn(async url => ({
+    ok: true,
+    json: async () => ({
+      dates,
+      report: {
+        date: new URL(url, window.location.href).searchParams.get("date") || dates[0],
+        totals: { activePeople: 0, activeMinutes: 0, sessionMinutes: 0, prompts: 0 },
+        people: [],
+      },
+    }),
+  })));
+  try {
+    render(<DailyHistory />);
+    fireEvent.change(await screen.findByLabelText("Rank by"), { target: { value: "prompts" } });
+    fireEvent.change(screen.getByLabelText("Date (UTC)"), { target: { value: dates[1] } });
+    await screen.findByText("Activity by person for 2026-12-18 UTC");
+    expect(screen.getByLabelText("Rank by")).toHaveValue("prompts");
+    expect(screen.queryByText("Observed tokens")).toBeNull();
+  } finally {
+    window.history.replaceState(null, "", "/");
     vi.unstubAllGlobals();
   }
 });

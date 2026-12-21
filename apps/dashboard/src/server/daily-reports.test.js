@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
 import {
-  createDailyReportArchive, dueReportDate, isReportDate, makeDailyReport,
+  createCanonicalHistory, createDailyReportArchive, dueReportDate, isReportDate, makeDailyReport,
 } from "./daily-reports.js";
 
 const date = "2026-12-18";
@@ -52,4 +52,30 @@ it("publishes one complete report per date and isolates workspaces", async () =>
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+it("bounds canonical history, coalesces reads and refreshes corrections", async () => {
+  let now = Date.parse("2026-12-19T00:14:00Z");
+  let reads = 0;
+  const history = createCanonicalHistory({
+    async fetchDay({ now: end }) {
+      expect(end.toISOString()).toBe("2026-12-19T00:00:00.000Z");
+      reads++;
+      const data = fixture();
+      data.people[0].buckets[0][0] = reads;
+      return data;
+    },
+  }, () => now);
+  expect(history.dates()[0]).toBe("2026-12-17");
+  now += 60_000;
+  expect(history.dates()).toHaveLength(14);
+  expect(history.dates()[0]).toBe(date);
+  expect(await history.read("2026-11-01")).toBeNull();
+  const first = history.read(date);
+  const second = history.read(date);
+  expect(await first).toEqual(await second);
+  expect((await history.read(date)).totals.sessionMinutes).toBe(40);
+  expect(reads).toBe(1);
+  now += 300_000;
+  expect((await history.read(date)).totals.sessionMinutes).toBe(50);
 });
