@@ -44,13 +44,13 @@ Keeping one exact definition prevents the architecture notes from drifting.
   batch and committed-receipt contract described below.
 - The ingest request durably enqueues work and returns its existing receipt
   without waiting for normalization.
-- Railway dispatches every native record to the immutable provider-specific
+- The worker dispatches every native record to the immutable provider-specific
   `sherlock.codex-rollout.v4` or `sherlock.claude-code-transcript.v1`
   normalizer, then reduces only affected sessions into append-only
   `sherlock.activity.v1` span revisions. Each normalizer reads its provider's
   hook batches through a separate hook projection (`codex/hook` carries
   rolloutless Codex forks; see `telemetry-processing.md`).
-- Railway also projects payload-free activity and prompt selections with one
+- It also projects payload-free activity and prompt selections with one
   bounded, fingerprinted session receipt per run. An owner-written activation
   fact gates dashboard cutover after the current window is proven.
 - PostgreSQL automatically indexes bounded message excerpts as normalized
@@ -69,9 +69,9 @@ flowchart LR
     O --> B["telemetry.ingest_batches"]
     B --> N["telemetry.native_records"]
     N --> Q["processing.telemetry_jobs"]
-    Q --> E["Railway → telemetry.events"]
+    Q --> E["Worker → telemetry.events"]
     E --> A["analytics.activity_spans"]
-    E --> P["Railway frame projector"]
+    E --> P["Worker frame projector"]
     P --> R["analytics.frame_projection_receipts"]
     P --> F["analytics.frame_evidence_revisions"]
     F --> D["Dashboard Flame read API"]
@@ -98,7 +98,7 @@ database columns.
 | `analytics.frame_evidence_revisions` | Payload-free activity and prompt selection revisions tied to source events and receipts | Frame projector may insert only |
 | `analytics.normalizer_cutovers` | Immutable workspace source-version boundary | Owner inserts once; application roles read only |
 | `analytics.frame_projection_activations` | Explicit proven projection facts by workspace and version | Owner inserts once; application roles read only |
-| `processing.telemetry_jobs` | Mutable leases, retries, workload class, and terminal outcomes | Ingest trigger inserts; Railway transitions with fencing |
+| `processing.telemetry_jobs` | Mutable leases, retries, workload class, and terminal outcomes | Ingest trigger inserts; the worker transitions with fencing |
 
 Append-only behavior is enforced for application roles through grants. A
 database owner can still perform administrative maintenance and therefore
@@ -368,7 +368,7 @@ queryable telemetry fact.
 
 The immutable object is written first. One database transaction then inserts
 the batch, native locators, and an `AFTER INSERT` queue row. The existing receipt
-returns after that durable acceptance. Railway re-downloads and revalidates the
+returns after that durable acceptance. The worker re-downloads and revalidates the
 object, upserts the session cache, and inserts one versioned event for every
 native record. Normalization jobs are unique by workspace, batch, and target
 normalizer version. The immutable cutover selects v1 for new batches belonging
@@ -406,7 +406,7 @@ to the same person.
 
 ## Implemented activity reducer contract
 
-The Railway worker calls the reducer only for coalesced session IDs affected by
+The worker calls the reducer only for coalesced session IDs affected by
 normalized batches.
 `scripts/reduce-activity.ts` remains an explicit repair command, not a scheduler
 or public API. It can capture a workspace event bound for manual rebuilds. The
@@ -514,7 +514,9 @@ authentication, immutable attribution, or write isolation.
 
 ## Verification
 
-After a schema change, rebuild or migrate a clean database and run:
+After a schema change, rebuild or migrate a clean database and run the commands below.
+`--linked` means the Supabase copy; for the live database run the same test file with
+`psql` on Cloud SQL ([gcp-hosting.md](gcp-hosting.md#database)).
 
 ```sh
 supabase db query --linked --file supabase/tests/database/schema.test.sql

@@ -44,6 +44,10 @@ for example `collector-status.json` (`runs_without_progress`, `last_progress_at`
 
 ## 3. In the database (read-only, 1-day window, `LIMIT`)
 
+The live database is Cloud SQL `sherlock-db` ("Database" in `docs/gcp-hosting.md`).
+In Bonaparte but not in the Sixty Four dashboard, e3-heartbeat or Sesh: they read the
+Supabase copy, so check the undo sync (`infra/gcp-database/README.md`).
+
 - `telemetry.ingest_batches`: filter by `workspace_id`, `person_id` and a
   `committed_at` range first (that is the index), then by `observed_native_session_id`.
   `observed_native_session_id` alone is not indexed and scans the table. Did a
@@ -57,6 +61,7 @@ for example `collector-status.json` (`runs_without_progress`, `last_progress_at`
 
 - Hook-only capture missed Claude transcripts. Reconciliation fixed this (COR-4920).
 - The collector upload stalled during a Supabase Storage outage. Uploads retry; check the queue drained afterwards.
+- Uploads were paused on 2026-12-21 from 11:52 to 12:18 UTC for the move to GCP. Collectors queued them and sent them later.
 - An old collector pin on the machine. Collector fixes reach machines only through the Jolly Roger pin.
 
 ## Report
