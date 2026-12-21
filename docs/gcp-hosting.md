@@ -47,6 +47,56 @@ GitHub signs in through workload identity (pool `github`, provider
 `sherlock-deployer@e3-sherlock.iam.gserviceaccount.com`. The repo variables
 `GCP_WORKLOAD_IDENTITY_PROVIDER` and `GCP_DEPLOY_SERVICE_ACCOUNT` name them.
 
+## Running without Supabase
+
+The code can also keep raw objects in Google Cloud Storage and serve the two
+Edge Functions from Cloud Run. Nothing uses this yet: every default below keeps
+Supabase, and `deploy-gcp.yml` does not deploy the ingest service.
+
+**Raw storage.** The worker and `sherlock-rollout-ingest` read these settings:
+
+| Env var | Meaning |
+| --- | --- |
+| `SHERLOCK_RAW_STORAGE` | `supabase` (default) or `gcs` |
+| `SHERLOCK_RAW_GCS_BUCKET` | Bucket name, required for `gcs` |
+| `SHERLOCK_RAW_STORAGE_FALLBACK` | Worker only: `none` (default) or `supabase`, which reads an object missing in GCS from Supabase and then still needs `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY`. Each such read logs `raw_storage_fallback_read` |
+
+Object names are the same as in the Supabase bucket `telemetry-raw`. Access uses
+the runtime service account's token from the metadata server, so `gcs` works only
+on Google Cloud, never in a Supabase Edge Function. The ingest service account
+needs `roles/storage.objectCreator` and `roles/storage.objectViewer` on the
+bucket, the worker's only `roles/storage.objectViewer`. Give neither one
+`storage.objects.delete`: without it no write can replace a raw object.
+`objectViewer` includes `storage.objects.list`, which the fallback needs, because
+without it Google may answer 403 instead of 404 for a missing object.
+
+Copy the old objects without overwriting (`--no-clobber`) and without setting
+`Content-Encoding`. Turn on the worker's `gcs` plus fallback before ingest writes
+to GCS, or the worker cannot read new batches. Turn the fallback off after the
+copy is complete and `raw_storage_fallback_read` has stopped.
+
+**Ingest service** (`services/ingest/`, image from `services/ingest/Dockerfile`
+with the repository root as build context). It serves
+`/functions/v1/sherlock-rollout-ingest`, `/functions/v1/sherlock-collector-activity`
+and `/health`, and runs the Edge Functions' own handlers.
+
+| Env var | Meaning |
+| --- | --- |
+| `SHERLOCK_INGEST_DATABASE_URL` | Secret. Both functions use it; activity calls `public.sherlock_collector_activity` directly instead of through the REST API. The login needs what ingest needs (`set role sherlock_ingest`) plus `EXECUTE` on that function |
+| `SHERLOCK_E3_WORKSPACE_ID`, `SHERLOCK_SIXTYFOUR_WORKSPACE_ID` | Same as the Edge Function |
+| `SHERLOCK_COLLECTOR_ACTIVITY_TOKEN_SHA256` | Same as the Edge Function |
+| `SHERLOCK_RAW_STORAGE`, `SHERLOCK_RAW_GCS_BUCKET` | See above. On `supabase` it also needs `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` |
+| `SHERLOCK_INGEST_DATABASE_POOL_MAX` | Database clients per instance, default 1 |
+| `SHERLOCK_INGEST_MEMORY_BUDGET_MIB` | Request bodies decoded at once per instance, default 24 |
+
+A missing or invalid setting stops the start. Do not set `SB_REGION`: it makes
+ingest forward requests to Supabase. The service must allow unauthenticated
+calls, because collectors send no credentials (both functions have
+`verify_jwt = false`), and needs always-on CPU, because broken database clients
+are closed by timers after the answer. Collectors store the full ingest URL and
+do not follow redirects for uploads, so the old `supabase.co` URL has to keep
+working until every machine has the new one.
+
 ## Gotchas
 
 - **The worker's handoff key still uses the Railway ids.** `main.ts` builds the

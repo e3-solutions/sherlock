@@ -139,8 +139,9 @@ Optional settings include `SHERLOCK_WORKER_CONCURRENCY` (default `4`),
 (defaults `5`/`300`). Storage reads time out after 30 seconds and targeted
 reductions after 60 seconds; override them with
 `SHERLOCK_WORKER_STORAGE_TIMEOUT_SECONDS` and
-`SHERLOCK_WORKER_REDUCTION_TIMEOUT_SECONDS`. Secrets are server-only and never
-belong in the collector.
+`SHERLOCK_WORKER_REDUCTION_TIMEOUT_SECONDS`. To read raw objects from Google Cloud
+Storage, set `SHERLOCK_RAW_STORAGE` ([gcs setup](gcp-hosting.md#running-without-supabase)).
+Secrets are server-only and never belong in the collector.
 
 Run focused tests with:
 

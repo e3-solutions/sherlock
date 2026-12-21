@@ -16,12 +16,18 @@ import {
 import { MemoryBudget } from "./memory_budget.ts";
 import { parseExclusionsRequest, requestOperation } from "./exclusions.ts";
 import {
+  EDGE_FUNCTION_DATABASE_POOL_MAX,
   edgeFunctionDatabaseUrl,
   isDatabaseConnectionError,
   PostgresBatchRepository,
 } from "./postgres.ts";
-import { IngestService, type WorkloadClassHint } from "./service.ts";
-import { SupabaseImmutableStorage } from "./storage.ts";
+import { configuredGcsBucket } from "./gcs.ts";
+import {
+  type ImmutableStorage,
+  IngestService,
+  type WorkloadClassHint,
+} from "./service.ts";
+import { GcsImmutableStorage, SupabaseImmutableStorage } from "./storage.ts";
 
 type EnvironmentReader = (name: string) => string | undefined;
 
@@ -46,6 +52,38 @@ export function ingestDatabaseUrl(
   );
 }
 
+// Supabase Storage unless SHERLOCK_RAW_STORAGE=gcs. The GCS token comes from
+// the metadata server, so that choice only works on Google Cloud.
+export function ingestStorage(
+  environment: EnvironmentReader = (name) => Deno.env.get(name),
+): ImmutableStorage {
+  const bucket = configuredGcsBucket(environment);
+  return bucket === null
+    ? new SupabaseImmutableStorage(
+      required("SUPABASE_URL", environment),
+      required("SUPABASE_SERVICE_ROLE_KEY", environment),
+    )
+    : new GcsImmutableStorage(bucket);
+}
+
+// One client suits an Edge Function, where load spreads over many isolates. A
+// Cloud Run instance serves more requests at once and can use a few.
+export function ingestDatabasePoolMax(
+  environment: EnvironmentReader = (name) => Deno.env.get(name),
+): number {
+  const value = environment("SHERLOCK_INGEST_DATABASE_POOL_MAX");
+  if (!value) return EDGE_FUNCTION_DATABASE_POOL_MAX;
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 50) {
+    throw new IngestError(
+      "invalid_configuration",
+      "SHERLOCK_INGEST_DATABASE_POOL_MAX must be from 1 to 50",
+      500,
+    );
+  }
+  return parsed;
+}
+
 type Backend = {
   service: IngestService;
   batches: PostgresBatchRepository;
@@ -55,17 +93,11 @@ let backend: Backend | null = null;
 function ingestBackend(): Backend {
   if (backend) return backend;
   const databaseUrl = ingestDatabaseUrl();
-  const batches = PostgresBatchRepository.connect(databaseUrl);
-  backend = {
-    batches,
-    service: new IngestService(
-      new SupabaseImmutableStorage(
-        required("SUPABASE_URL"),
-        required("SUPABASE_SERVICE_ROLE_KEY"),
-      ),
-      batches,
-    ),
-  };
+  const storage = ingestStorage();
+  const batches = PostgresBatchRepository.connect(databaseUrl, {
+    maxConnections: ingestDatabasePoolMax(),
+  });
+  backend = { batches, service: new IngestService(storage, batches) };
   return backend;
 }
 

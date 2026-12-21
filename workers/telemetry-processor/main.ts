@@ -1,4 +1,7 @@
+import { configuredGcsBucket } from "../../supabase/functions/sherlock-rollout-ingest/gcs.ts";
 import {
+  GcsRawStorage,
+  type RawStorage,
   type ReductionTarget,
   SupabaseRawStorage,
   TelemetryProcessor,
@@ -26,8 +29,10 @@ export const MAX_ADMISSIONS_PER_PASS = 1;
 
 export interface WorkerConfig {
   databaseUrl: string;
-  supabaseUrl: string;
-  serviceRoleKey: string;
+  // Null reads from Supabase Storage.
+  gcsBucket: string | null;
+  // The only raw store, or the fallback behind the GCS bucket.
+  supabaseStorage: { url: string; serviceRoleKey: string } | null;
   workerId: string;
   concurrency: number;
   liveReserved: number;
@@ -116,10 +121,14 @@ export function loadConfig(
       "SHERLOCK_WORKER_OVERLOAD_EXIT_SECONDS must be below the enter threshold",
     );
   }
-  const supabaseUrl = required(env, "SUPABASE_URL").replace(/\/$/, "");
-  if (!supabaseUrl.startsWith("https://")) {
-    throw new Error("SUPABASE_URL must use HTTPS");
+  const gcsBucket = configuredGcsBucket((name) => env[name]);
+  const storageFallback = env.SHERLOCK_RAW_STORAGE_FALLBACK?.trim() || "none";
+  if (storageFallback !== "none" && storageFallback !== "supabase") {
+    throw new Error("SHERLOCK_RAW_STORAGE_FALLBACK must be supabase or none");
   }
+  const supabaseStorage = gcsBucket === null || storageFallback === "supabase"
+    ? supabaseStorageConfig(env)
+    : null;
   const githubToken = env.GITHUB_TOKEN?.trim() || null;
   const githubWorkspaces = githubWorkspaceIds(
     env.SHERLOCK_GITHUB_WORKSPACE_IDS,
@@ -148,8 +157,8 @@ export function loadConfig(
   }
   return {
     databaseUrl: required(env, "SUPABASE_DB_URL"),
-    supabaseUrl,
-    serviceRoleKey: required(env, "SUPABASE_SERVICE_ROLE_KEY"),
+    gcsBucket,
+    supabaseStorage,
     workerId: env.RAILWAY_REPLICA_ID ?? `local-${crypto.randomUUID()}`,
     concurrency,
     liveReserved,
@@ -191,6 +200,40 @@ export function loadConfig(
     githubWorkspaceIds: githubWorkspaces,
     githubConnections,
   };
+}
+
+function supabaseStorageConfig(
+  env: Record<string, string | undefined>,
+): { url: string; serviceRoleKey: string } {
+  const url = required(env, "SUPABASE_URL").replace(/\/$/, "");
+  if (!url.startsWith("https://")) {
+    throw new Error("SUPABASE_URL must use HTTPS");
+  }
+  return { url, serviceRoleKey: required(env, "SUPABASE_SERVICE_ROLE_KEY") };
+}
+
+export function rawStorage(
+  config: Pick<
+    WorkerConfig,
+    "gcsBucket" | "supabaseStorage" | "storageTimeoutMilliseconds"
+  >,
+): RawStorage {
+  const supabase = config.supabaseStorage && new SupabaseRawStorage(
+    config.supabaseStorage.url,
+    config.supabaseStorage.serviceRoleKey,
+    config.storageTimeoutMilliseconds,
+  );
+  if (config.gcsBucket !== null) {
+    return new GcsRawStorage(
+      config.gcsBucket,
+      config.storageTimeoutMilliseconds,
+      supabase,
+      // Counting these shows when the copy is complete.
+      () => log("raw_storage_fallback_read", {}),
+    );
+  }
+  if (!supabase) throw new Error("raw storage is not configured");
+  return supabase;
 }
 
 export class WorkerProgressWatchdog {
@@ -604,15 +647,14 @@ export async function runWorker(config: WorkerConfig): Promise<void> {
     if (stopping) return;
     processor = new TelemetryProcessor(
       config.databaseUrl,
-      new SupabaseRawStorage(
-        config.supabaseUrl,
-        config.serviceRoleKey,
-        config.storageTimeoutMilliseconds,
-      ),
+      rawStorage(config),
       config.processingConnections,
     );
     log("worker_started", {
       worker_id: config.workerId,
+      raw_storage: config.gcsBucket === null ? "supabase" : "gcs",
+      raw_storage_fallback: config.gcsBucket !== null &&
+        config.supabaseStorage !== null,
       concurrency: config.concurrency,
       live_reserved: config.liveReserved,
       normalize_reserved: config.normalizeReserved,

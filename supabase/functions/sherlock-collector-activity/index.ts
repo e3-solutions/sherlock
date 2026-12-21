@@ -51,10 +51,15 @@ function backendKey(env: Env): string {
   throw new Error("backend key unavailable");
 }
 
+export interface ActivityQuery {
+  since: string;
+  session_ids: string[];
+}
+
 export function validRequest(
   value: unknown,
   now: number,
-): { since: string; session_ids: string[] } | null {
+): ActivityQuery | null {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
     return null;
   }
@@ -75,11 +80,44 @@ export function validRequest(
   return { since: new Date(since).toISOString(), session_ids: ids as string[] };
 }
 
+// Calls the database function through the Supabase REST API.
+async function readThroughRest(
+  query: ActivityQuery,
+  env: Env,
+  fetcher: typeof fetch,
+): Promise<unknown> {
+  const url = env("SUPABASE_URL");
+  if (!url) throw new Error("SUPABASE_URL is unset");
+  const key = backendKey(env);
+  const headers: Record<string, string> = {
+    apikey: key,
+    "content-type": "application/json",
+  };
+  if (!key.startsWith("sb_secret_")) headers.authorization = `Bearer ${key}`;
+  const response = await fetcher(
+    `${url}/rest/v1/rpc/sherlock_collector_activity`,
+    {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        p_since: query.since,
+        p_session_ids: query.session_ids,
+      }),
+    },
+  );
+  if (!response.ok) throw new Error(`REST answered ${response.status}`);
+  return await response.json();
+}
+
+// `readActivity` rejects when the counters cannot be read. The Cloud Run
+// service passes one that asks Postgres directly (services/ingest).
 export async function handle(
   request: Request,
   env: Env = (name) => Deno.env.get(name),
   fetcher: typeof fetch = fetch,
   now: () => number = Date.now,
+  readActivity: (query: ActivityQuery) => Promise<unknown> = (query) =>
+    readThroughRest(query, env, fetcher),
 ): Promise<Response> {
   if (request.method !== "POST") {
     return json(405, { error: "method_not_allowed" });
@@ -99,28 +137,8 @@ export async function handle(
   }
   const query = validRequest(body, now());
   if (!query) return json(400, { error: "invalid_request" });
-  const url = env("SUPABASE_URL");
-  if (!url) return json(503, { error: "unavailable" });
   try {
-    const key = backendKey(env);
-    const headers: Record<string, string> = {
-      apikey: key,
-      "content-type": "application/json",
-    };
-    if (!key.startsWith("sb_secret_")) headers.authorization = `Bearer ${key}`;
-    const response = await fetcher(
-      `${url}/rest/v1/rpc/sherlock_collector_activity`,
-      {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          p_since: query.since,
-          p_session_ids: query.session_ids,
-        }),
-      },
-    );
-    if (!response.ok) return json(503, { error: "unavailable" });
-    return json(200, await response.json());
+    return json(200, await readActivity(query));
   } catch {
     return json(503, { error: "unavailable" });
   }
