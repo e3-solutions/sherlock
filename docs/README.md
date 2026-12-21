@@ -8,7 +8,8 @@ Dated incident notes are history: open them when the task names that incident.
 | Install or verify the collector on a machine | the root `README.md` ("Install", "Verify") | `plugins/sherlock-claude-code/README.md` |
 | A session is missing, partial or late | `missing-session-rca` skill, [collector-receipts.md](collector-receipts.md) | [telemetry-processing.md](telemetry-processing.md) |
 | Queue backlog, failed jobs, stale dashboard | `worker-backlog` skill, `workers/telemetry-processor/README.md` | [telemetry-processing.md](telemetry-processing.md) "Inspect and recover", [dashboard-queue-recovery.md](dashboard-queue-recovery.md) (2026-10-14 incident) |
-| Deploy the worker, a function, the dashboard or the collector | `deploy` skill | [telemetry-processing.md](telemetry-processing.md) "Railway deployment", "Deploy and rollback order"; `apps/dashboard/README.md` "Railway deployment" |
+| Deploy the worker, a function, the dashboard or the collector | `deploy` skill, [gcp-hosting.md](gcp-hosting.md) | [telemetry-processing.md](telemetry-processing.md) "Railway deployment", "Deploy and rollback order"; `apps/dashboard/README.md` "Railway deployment" |
+| Move the database to Cloud SQL (not started) | [infra/gcp-database/README.md](../infra/gcp-database/README.md) | [gcp-hosting.md](gcp-hosting.md) |
 | Schema change | `db-migration` skill, [data-schema.md](data-schema.md) | "Database roles" in [data-schema.md](data-schema.md) |
 | Data model: batches, events, versions, spans | [data-schema.md](data-schema.md) | [telemetry-processing.md](telemetry-processing.md) |
 | Sherlock MCP tools (`sherlock__*`) | `apps/dashboard/README.md` "Sherlock / Bonaparte MCP" | [sherlock-query-mcp-v1.md](sherlock-query-mcp-v1.md), [sherlock-investigation-mcp.md](sherlock-investigation-mcp.md), [sherlock-default-search.md](sherlock-default-search.md), [bonaparte-mcp-v1.md](bonaparte-mcp-v1.md) |

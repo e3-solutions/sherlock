@@ -15,8 +15,14 @@ import {
   legacyNormalizerVersionFor,
   NORMALIZER_VERSION,
 } from "../../supabase/functions/sherlock-rollout-ingest/normalizer.ts";
+import {
+  type AccessTokens,
+  gcsObjectUrl,
+  MetadataAccessTokens,
+} from "../../supabase/functions/sherlock-rollout-ingest/gcs.ts";
 import { PostgresBatchNormalizer } from "../../supabase/functions/sherlock-rollout-ingest/normalizer_postgres.ts";
 import { validateStoredBatch } from "../../supabase/functions/sherlock-rollout-ingest/service.ts";
+import { boundedResponseText } from "../../supabase/functions/sherlock-rollout-ingest/storage.ts";
 import { PostgresFrameEvidenceProjector } from "./frame-projector.ts";
 import {
   createPostgresPool,
@@ -135,7 +141,7 @@ export class TelemetryProcessor {
 
   constructor(
     databaseUrl: string,
-    private readonly storage: SupabaseRawStorage,
+    private readonly storage: RawStorage,
     maxConnections = 6,
   ) {
     this.sql = createPostgresPool(
@@ -486,7 +492,15 @@ export function recordLocatorFromRow(
   };
 }
 
-export class SupabaseRawStorage {
+export interface RawStorage {
+  download(
+    path: string,
+    expectedBytes: number,
+    maximumDurationMs?: number,
+  ): Promise<Uint8Array>;
+}
+
+export class SupabaseRawStorage implements RawStorage {
   constructor(
     private readonly supabaseUrl: string,
     private readonly serviceRoleKey: string,
@@ -511,54 +525,111 @@ export class SupabaseRawStorage {
         ),
       },
     );
-    if (!response.ok) {
-      throw new IngestError(
-        "processing_storage_read_failed",
-        `immutable Storage download failed (${response.status})`,
-        response.status >= 500 ? 503 : 500,
+    return await readObject(response, expectedBytes);
+  }
+}
+
+// Reads raw objects from Google Cloud Storage. While the bucket is still being
+// filled, `fallback` answers for an object it does not hold yet.
+export class GcsRawStorage implements RawStorage {
+  constructor(
+    private readonly bucket: string,
+    private readonly timeoutMilliseconds = 30_000,
+    private readonly fallback: RawStorage | null = null,
+    private readonly onFallback: () => void = () => {},
+    private readonly fetcher: typeof fetch = (input, init) =>
+      fetch(input, init),
+    private readonly tokens: AccessTokens = new MetadataAccessTokens(fetcher),
+  ) {}
+
+  async download(
+    path: string,
+    expectedBytes: number,
+    maximumDurationMs = this.timeoutMilliseconds,
+  ): Promise<Uint8Array> {
+    const startedAt = performance.now();
+    const signal = AbortSignal.timeout(
+      Math.max(1, Math.min(this.timeoutMilliseconds, maximumDurationMs)),
+    );
+    const token = await this.tokens.get(signal);
+    const response = await this.fetcher(gcsObjectUrl(this.bucket, path), {
+      headers: { Authorization: `Bearer ${token}` },
+      signal,
+    });
+    if (response.status === 401) this.tokens.invalidate(token);
+    if (response.status === 404 && this.fallback) {
+      // A wrong bucket name is also a 404, and must not pass for a bucket
+      // that is only missing this object.
+      const detail = await boundedResponseText(response, 4 * 1024);
+      if (detail.includes("NoSuchBucket")) {
+        throw new IngestError(
+          "processing_storage_read_failed",
+          "the raw GCS bucket does not exist",
+          500,
+        );
+      }
+      this.onFallback();
+      return await this.fallback.download(
+        path,
+        expectedBytes,
+        maximumDurationMs - (performance.now() - startedAt),
       );
     }
-    const declared = Number(response.headers.get("content-length"));
-    if (Number.isFinite(declared) && declared > expectedBytes) {
-      await response.body?.cancel();
+    return await readObject(response, expectedBytes);
+  }
+}
+
+async function readObject(
+  response: Response,
+  expectedBytes: number,
+): Promise<Uint8Array> {
+  if (!response.ok) {
+    throw new IngestError(
+      "processing_storage_read_failed",
+      `immutable Storage download failed (${response.status})`,
+      response.status >= 500 ? 503 : 500,
+    );
+  }
+  const declared = Number(response.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > expectedBytes) {
+    await response.body?.cancel();
+    throw new IngestError(
+      "processing_storage_size_mismatch",
+      "immutable Storage object exceeds its committed size",
+      500,
+    );
+  }
+  if (!response.body) {
+    throw new IngestError(
+      "processing_storage_read_failed",
+      "immutable Storage download returned no body",
+      500,
+    );
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > expectedBytes) {
+      await reader.cancel();
       throw new IngestError(
         "processing_storage_size_mismatch",
         "immutable Storage object exceeds its committed size",
         500,
       );
     }
-    if (!response.body) {
-      throw new IngestError(
-        "processing_storage_read_failed",
-        "immutable Storage download returned no body",
-        500,
-      );
-    }
-    const reader = response.body.getReader();
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > expectedBytes) {
-        await reader.cancel();
-        throw new IngestError(
-          "processing_storage_size_mismatch",
-          "immutable Storage object exceeds its committed size",
-          500,
-        );
-      }
-      chunks.push(value);
-    }
-    const result = new Uint8Array(total);
-    let offset = 0;
-    for (const chunk of chunks) {
-      result.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    return result;
+    chunks.push(value);
   }
+  const result = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    result.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return result;
 }
 
 async function setStatementTimeout(
