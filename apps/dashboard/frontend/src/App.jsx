@@ -1,3 +1,4 @@
+import { dashboardApiPath, dashboardHistoryPath, dashboardPath } from "./dashboard-paths.js";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import bonaparteLogo from "./assets/bonaparte-logo.png";
@@ -77,7 +78,7 @@ function LiveTimeline({ tokens }) {
     requestRef.current = controller;
 
     try {
-      const response = await fetch(refresh ? `/api/flame?refresh=${refresh}` : "/api/flame", {
+      const response = await fetch(dashboardApiPath(refresh ? `flame?refresh=${refresh}` : "flame"), {
         headers: { Accept: "application/json" },
         cache: "no-store",
         signal: controller.signal,
@@ -132,7 +133,7 @@ function LiveTimeline({ tokens }) {
     const controller = new AbortController();
     freshnessRequestRef.current = controller;
     try {
-      const response = await fetch("/api/flame/freshness?refresh=wait", {
+      const response = await fetch(dashboardApiPath("flame/freshness?refresh=wait"), {
         headers: { Accept: "application/json" },
         cache: "no-store",
         signal: controller.signal,
@@ -243,16 +244,16 @@ function LiveTimeline({ tokens }) {
 }
 
 export default function App({ capabilities = {} }) {
-  const history = window.location.pathname === "/history";
+  const history = window.location.pathname === dashboardHistoryPath;
   if (!capabilities.history) {
-    return history ? <p>History is unavailable. <a href="/">Return to live timeline</a></p>
+    return history ? <p>History is unavailable. <a href={dashboardPath}>Return to live timeline</a></p>
       : <LiveTimeline tokens={false} />;
   }
   return (
     <>
       <nav className="dashboard-views" aria-label="Dashboard views">
-        <a href="/" aria-current={history ? undefined : "page"}>Live timeline</a>
-        <a href="/history" aria-current={history ? "page" : undefined}>History</a>
+        <a href={dashboardPath} aria-current={history ? undefined : "page"}>Live timeline</a>
+        <a href={dashboardHistoryPath} aria-current={history ? "page" : undefined}>History</a>
       </nav>
       {history ? <DailyHistory tokens={capabilities.tokens} /> : <LiveTimeline tokens={capabilities.tokens} />}
     </>

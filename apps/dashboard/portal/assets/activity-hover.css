@@ -1,0 +1,114 @@
+.activity-hover {
+  position: fixed;
+  z-index: 40;
+  box-sizing: border-box;
+  width: min(410px, calc(100vw - 20px));
+  max-height: calc(100dvh - 20px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 14px 16px 13px;
+  border: 1px solid var(--flame-rule);
+  border-radius: 5px;
+  background: var(--flame-surface);
+  box-shadow: 0 8px 28px #0006;
+  color: var(--flame-muted);
+  font: 13px/1.4 Geist, system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+.activity-hover :is(p, dl) { margin: 0; }
+.activity-hover strong { color: var(--flame-ink); font-weight: 650; }
+.activity-hover[hidden], .activity-hover [hidden] { display: none !important; }
+body:has(.flame-detail[role="dialog"]) > .activity-hover { display: none; }
+
+.activity-hover__person { display: block; margin-bottom: 10px; }
+.activity-hover__topline { display: flex; align-items: baseline; justify-content: space-between; gap: 6px 10px; flex-wrap: wrap; }
+.activity-hover__bucket { padding: 8px 0; border-block: 1px solid var(--flame-rule); margin-bottom: 10px; }
+.activity-hover dl { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; width: max-content; max-width: 100%; margin-top: 5px; }
+.activity-hover dd { margin: 0; text-align: right; color: var(--flame-ink); }
+.activity-hover__headline > strong { font-size: 21px; line-height: 1; }
+.activity-hover__charts { margin-top: 11px; }
+.activity-hover__strip { display: grid; grid-template-columns: repeat(24, minmax(0, 1fr)); gap: 2px; height: 22px; margin-top: 4px; }
+.activity-hover__strip span { display: flex; align-items: end; background: var(--flame-rule); }
+.activity-hover__strip i { width: 100%; background: var(--flame-subagent); }
+.activity-hover__strip--parallel i { background: var(--flame-unclassified); }
+.activity-hover__parallelism { margin-top: 6px; }
+.activity-hover__parallelism strong { color: #c599ff; }
+.activity-hover__axis { display: flex; justify-content: space-between; margin-top: 3px; font-size: 11px; }
+.activity-hover__detail { margin-top: 10px; }
+.activity-hover table { border-collapse: collapse; margin-top: 3px; }
+.activity-hover table :is(th, td) { padding: 2px 13px 2px 0; text-align: right; }
+.activity-hover table th:first-child { min-width: 82px; text-align: left; }
+.activity-hover tbody th { font-weight: 400; }
+.activity-hover .activity-hover__note { margin-top: 10px; }
+.flame-bucket.activity-hover-anchor { box-shadow: inset 0 0 0 1px #f2eee288; }
+
+.activity-guide { margin-bottom: 14px; }
+.activity-guide__hint {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px 13px;
+  padding: 12px 15px;
+  border: 1px solid #cddcf5;
+  border-radius: 9px;
+  background: #edf3fe;
+  color: #344a6d;
+  font: 13px/1.45 Geist, system-ui, sans-serif;
+}
+.activity-guide__hint strong { color: #182f54; font-size: 15px; font-weight: 650; }
+.activity-guide__hint p { margin: 1px 0 0; }
+.activity-guide__arrow {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  border-radius: 50%;
+  background: #dce8fd;
+  color: #2958ad;
+  font-size: 17px;
+  line-height: 1;
+}
+.activity-guide__toggle {
+  min-height: 40px;
+  padding: 7px 12px;
+  border: 1px solid #2c58a8;
+  border-radius: 6px;
+  background: #315fb9;
+  color: #fff;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.activity-guide__toggle:hover, .activity-guide__toggle[aria-expanded="true"] {
+  background: #264f9e;
+}
+.activity-guide__toggle:focus-visible { outline: 2px solid #315fb9; outline-offset: 3px; }
+.activity-guide__sample { padding-top: 8px; }
+.activity-guide__sample .activity-hover {
+  position: static;
+  width: 100%;
+  max-height: none;
+  overflow: visible;
+  box-shadow: none;
+}
+.activity-guide__hint .activity-guide__touch-copy { display: none; }
+
+@media (min-width: 720px) {
+  .activity-guide__sample .activity-hover__body {
+    display: grid;
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+    gap: 24px;
+  }
+  .activity-guide__sample .activity-hover__detail:first-child { margin-top: 0; }
+}
+@media (max-width: 600px) {
+  .activity-guide__hint { grid-template-columns: auto minmax(0, 1fr); padding-inline: 12px; }
+  .activity-guide__arrow { align-self: start; }
+  .activity-guide__toggle { grid-column: 2; justify-self: start; }
+}
+@media (hover: none) {
+  .activity-guide__hint .activity-guide__hover-copy { display: none; }
+  .activity-guide__hint .activity-guide__touch-copy { display: block; }
+  .activity-guide__toggle { min-height: 44px; }
+}

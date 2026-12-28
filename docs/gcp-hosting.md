@@ -230,6 +230,27 @@ Undo:
 carry `X-Sherlock-Origin: gcp`. Deploy it with `npx wrangler@4 deploy` from that
 folder.
 
+The E3 Cloud Run service serves the public Bonaparte landing page at `/`, the
+fictional dashboard demo at `/dashboard`, and the existing live dashboard at
+`/dashboard/a9577d17-e511-441b-8cf7-9e935c94946b`. Public demo requests use
+`/dashboard/api/`. Live workspace requests use the UUID's API prefix and
+reuse the existing E3 data handlers. The shared Railway image uses its
+standard routes. For local checks, set `SHERLOCK_E3_PORTAL=true` and
+`SHERLOCK_E3_PORTAL_ORIGIN` to the local origin.
+
+The public landing page's **Request a demo** form writes completed requests to
+Cloud Logging, and the main calls to action log click events. Use Logs Explorer
+in project `e3-sherlock` with:
+
+```text
+resource.type="cloud_run_revision"
+resource.labels.service_name="sherlock-dashboard"
+(jsonPayload.event="bonaparte_demo_request" OR jsonPayload.event="bonaparte_cta")
+```
+
+Click events contain the action name only. Demo requests contain contact
+details. Use the project's restricted log access for follow-up.
+
 `ingest.sherlock.e3g.ai` is the upload address. The Worker `sherlock-ingest-edge`
 (`infra/cloudflare/ingest-edge/`) owns it as a custom domain, so Cloudflare keeps its
 DNS record and certificate, and forwards the two ingest paths and `/health` to

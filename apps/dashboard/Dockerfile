@@ -18,6 +18,7 @@ COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/server.mjs ./
 COPY --from=build /app/src ./src
 COPY --from=build /app/dist ./dist
+COPY portal ./portal
 USER app
 EXPOSE 8080
 CMD ["node", "server.mjs"]

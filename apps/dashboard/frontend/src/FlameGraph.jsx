@@ -1,3 +1,4 @@
+import { dashboardApiPath } from "./dashboard-paths.js";
 import { overviewMatchesEvidence } from "../../src/shared/frame-overview.js";
 import { assessSingleAgentHour, describeSingleAgentHour } from "../../src/shared/single-agent-window.js";
 import { formatObservedTokens } from "./observed-tokens.js";
@@ -1302,7 +1303,7 @@ export default function FlameGraph({
       start: new Date(selectedPoint.startMs).toISOString(),
       snapshot: data.snapshot,
     });
-    fetch(`/api/flame/interval?${query}`, {
+    fetch(dashboardApiPath(`flame/interval?${query}`), {
       headers: { Accept: "application/json" },
       cache: "no-store",
       signal: controller.signal,
@@ -1359,7 +1360,7 @@ export default function FlameGraph({
       sessionId: drawerView.sessionId,
       role: drawerView.role,
     });
-    fetch(`/api/flame/work?${query}`, {
+    fetch(dashboardApiPath(`flame/work?${query}`), {
       headers: { Accept: "application/json" },
       cache: "no-store",
       signal: controller.signal,
@@ -1470,7 +1471,7 @@ export default function FlameGraph({
       cursor: workEvidence.nextCursor,
     });
     try {
-      const response = await fetch(`/api/flame/work?${query}`, {
+      const response = await fetch(dashboardApiPath(`flame/work?${query}`), {
         headers: { Accept: "application/json" }, cache: "no-store", signal: controller.signal,
       });
       if (!response.ok) throw await apiFailure(response, `flame_work_http_${response.status}`);
