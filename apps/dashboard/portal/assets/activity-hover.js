@@ -60,6 +60,7 @@ export function mountActivityHover(root, { people, times, activity, getDailyStat
         <span data-field="range"></span>
         <strong data-field="sessions"></strong>
       </div>
+      <p data-field="work" hidden></p>
       <dl><dt>Prompts</dt><dd data-field="prompts"></dd></dl>
     </div>
     <div class="activity-hover__body">
@@ -241,6 +242,8 @@ export function mountActivityHover(root, { people, times, activity, getDailyStat
       const sessionCount = record?.sessions ?? 0;
       fields.range.textContent = `${times[slot]}–${times[slot + 1] ?? times[0]} UTC`;
       fields.sessions.textContent = `${sessionCount} observed ${sessionCount === 1 ? 'session' : 'sessions'}`;
+      fields.work.hidden = !record;
+      fields.work.textContent = record?.title ?? '';
       fields.prompts.textContent = record?.prompts ?? 0;
       const roleCounts = record ? getRoles(record) : {};
       for (const role of roles) fields[`bucket-${role}`].textContent = roleCounts[role] ?? 0;

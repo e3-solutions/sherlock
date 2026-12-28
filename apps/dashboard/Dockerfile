@@ -7,6 +7,7 @@ RUN pnpm install --frozen-lockfile
 COPY frontend ./frontend
 COPY src ./src
 COPY server.mjs ./
+COPY portal/assets/example-activity.js ./portal/assets/example-activity.js
 RUN pnpm check && pnpm test && pnpm build
 
 FROM node:24-alpine
