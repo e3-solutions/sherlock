@@ -1,0 +1,15 @@
+body > .example-banner {
+  box-sizing: border-box;
+  height: 36px;
+  padding: 0 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-bottom: 1px solid #293029;
+  background: #0e120f;
+  color: #c6ccbf;
+  font-size: 12px;
+}
+.example-banner a { color: #f2eee2; text-underline-offset: 3px; }
+body > #root { height: calc(100dvh - 36px); }

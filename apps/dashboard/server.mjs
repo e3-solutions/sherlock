@@ -1,3 +1,4 @@
+import { createBonapartePortal } from "./src/server/bonaparte-portal.js";
 import { createProviderUsageSource } from "./src/server/provider-usage-source.js";
 import { createReadStream } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
@@ -215,12 +216,25 @@ function configurationStatus() {
     : { status: "unavailable", reason: "configuration_missing", missing };
 }
 
+const portalEnabled = (process.env.SHERLOCK_E3_PORTAL ?? String(process.env.K_SERVICE === "sherlock-dashboard")) === "true";
+const routePortal = portalEnabled
+  ? await createBonapartePortal({
+      portalDirectory: path.join(ROOT, "portal"),
+      dashboardIndex: path.join(DIST, "index.html"),
+      securityHeaders: SECURITY_HEADERS,
+      origin: process.env.SHERLOCK_E3_PORTAL_ORIGIN ?? "https://bonaparte.e3g.ai",
+      sendFile,
+      sendJson,
+    })
+  : null;
+
 const server = createServer(async (request, response) => {
   const url = new URL(request.url ?? "/", "http://dashboard.internal");
   if (url.pathname === "/mcp") {
     await mcpRoute(request, response);
     return;
   }
+  if (routePortal && await routePortal(request, url, response)) return;
   if (request.method !== "GET") {
     sendJson(response, 405, { error: "method_not_allowed" }, { Allow: "GET" });
     return;

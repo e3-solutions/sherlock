@@ -1,3 +1,4 @@
+import { dashboardApiPath } from "./dashboard-paths.js";
 import { useEffect, useState } from "react";
 import { compareSoloAgentDay } from "../../src/shared/single-agent-window.js";
 import { formatObservedTokens, formatTokenWindow, useObservedTokens } from "./observed-tokens.js";
@@ -143,7 +144,7 @@ export default function DailyHistory({ tokens = false }) {
     const controller = new AbortController();
     setStatus("loading");
     const query = date ? `?${new URLSearchParams({ date })}` : "";
-    fetch(`/api/daily-reports${query}`, { signal: controller.signal })
+    fetch(dashboardApiPath(`daily-reports${query}`), { signal: controller.signal })
       .then(async (response) => {
         if (!response.ok) {
           const { error } = await response.json();

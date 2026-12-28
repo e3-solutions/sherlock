@@ -1,3 +1,4 @@
+import { dashboardApiPath } from "./dashboard-paths.js";
 import { useEffect, useState } from "react";
 
 const number = new Intl.NumberFormat();
@@ -18,7 +19,7 @@ export function useObservedTokens(enabled, date = "") {
     if (!enabled) return;
     const controller = new AbortController();
     const query = date ? `?${new URLSearchParams({ date })}` : "";
-    fetch(`/api/local-token-usage${query}`, { signal: controller.signal, cache: "no-store" })
+    fetch(dashboardApiPath(`local-token-usage${query}`), { signal: controller.signal, cache: "no-store" })
       .then(async (response) => {
         if (!response.ok) throw new Error("token_snapshot_unavailable");
         const snapshot = await response.json();
