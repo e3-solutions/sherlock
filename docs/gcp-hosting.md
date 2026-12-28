@@ -28,6 +28,7 @@ Each can read only its own secrets.
 | `sherlock-ingest-cloudsql-url` | `SHERLOCK_INGEST_DATABASE_URL` | ingest |
 | `sherlock-mcp-token` | `SHERLOCK_MCP_TOKEN` | dashboard |
 | `sherlock-identity-pass-secret` | `SHERLOCK_IDENTITY_PASS_SECRET` | dashboard |
+| `sherlock-bonaparte-slack-webhook` | `SHERLOCK_BONAPARTE_SLACK_WEBHOOK_URL` | E3 dashboard, optional |
 | `sherlock-supabase-service-role-key` | `SUPABASE_SERVICE_ROLE_KEY` | worker, only for the raw storage fallback |
 | `sherlock-github-token` | `GITHUB_TOKEN` | worker |
 
@@ -250,6 +251,15 @@ resource.labels.service_name="sherlock-dashboard"
 
 Click events contain the action name only. Demo requests contain contact
 details. Use the project's restricted log access for follow-up.
+
+With `SHERLOCK_BONAPARTE_SLACK_WEBHOOK_URL` configured, each valid demo request
+also attempts one Slack notification to the webhook's channel. The message
+links to the request's `interaction_id` in Cloud Logging and keeps contact
+details in the logs. Query `jsonPayload.event="bonaparte_demo_slack_delivery"`
+with that ID to check delivery. Slack failures leave the form receipt intact.
+Use the reserved address `bonaparte-demo-test@example.invalid` for an
+authorized production smoke test so both records and the Slack message are
+labeled as a test.
 
 `ingest.sherlock.e3g.ai` is the upload address. The Worker `sherlock-ingest-edge`
 (`infra/cloudflare/ingest-edge/`) owns it as a custom domain, so Cloudflare keeps its

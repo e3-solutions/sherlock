@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 
 const MAX_BODY_BYTES = 8192;
 const CTA_ACTIONS = new Set(["request_demo", "dashboard_demo", "mcp_demo", "view_breakdown"]);
+const SLACK_TIMEOUT_MS = 2000;
+const TEST_DEMO_EMAIL = "bonaparte-demo-test@example.invalid";
 const invalidContact = "Enter your name and a valid work email, then try again.";
 
 async function readBody(request) {
@@ -73,13 +75,63 @@ function contentType(request) {
 }
 
 function writeInteraction(entry) {
-  const line = JSON.stringify({ severity: "INFO", interaction_id: randomUUID(), ...entry }) + "\n";
+  const line = JSON.stringify({
+    severity: "INFO",
+    ...entry,
+    interaction_id: entry.interaction_id ?? randomUUID(),
+  }) + "\n";
   return new Promise((resolve, reject) => {
     process.stdout.write(line, error => error ? reject(error) : resolve());
   });
 }
 
-export function createBonaparteInteractions({ securityHeaders, origin, record = writeInteraction }) {
+async function notifySlack({ webhookUrl, send, record, interactionId, receivedAt, test }) {
+  if (!webhookUrl) return;
+
+  const outcome = { event: "bonaparte_demo_slack_delivery", interaction_id: interactionId, test };
+  if (!/^https:\/\/hooks\.slack\.com\/services\/[\w-]+\/[\w-]+\/[\w-]+$/.test(webhookUrl)) {
+    outcome.status = "invalid_configuration";
+  } else {
+    const query = [
+      'resource.type="cloud_run_revision"',
+      'resource.labels.service_name="sherlock-dashboard"',
+      'jsonPayload.event="bonaparte_demo_request"',
+      `jsonPayload.interaction_id="${interactionId}"`,
+    ].join("\n");
+    const logUrl = `https://console.cloud.google.com/logs/query;query=${encodeURIComponent(query)};cursorTimestamp=${encodeURIComponent(receivedAt)};duration=PT1H?project=e3-sherlock`;
+    const title = test ? "[TEST] Bonaparte demo request" : "New Bonaparte demo request";
+    try {
+      const response = await send(webhookUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text: `${title}\n<${logUrl}|View submission in Cloud Logging>`,
+          unfurl_links: false,
+          unfurl_media: false,
+        }),
+        redirect: "error",
+        signal: AbortSignal.timeout(SLACK_TIMEOUT_MS),
+      });
+      outcome.http_status = response.status;
+      outcome.status = response.ok && (await response.text()).trim() === "ok" ? "delivered" : "rejected";
+    } catch {
+      outcome.status = "request_failed";
+    }
+  }
+  try {
+    await record({ ...outcome, severity: outcome.status === "delivered" ? "INFO" : "WARNING" });
+  } catch {
+    console.error("Could not log Bonaparte Slack delivery outcome", interactionId);
+  }
+}
+
+export function createBonaparteInteractions({
+  securityHeaders,
+  origin,
+  record = writeInteraction,
+  slackWebhookUrl = process.env.SHERLOCK_BONAPARTE_SLACK_WEBHOOK_URL,
+  sendSlack = fetch,
+}) {
   const headers = {
     ...securityHeaders,
     "Content-Security-Policy": securityHeaders["Content-Security-Policy"].replace("form-action 'none'", "form-action 'self'"),
@@ -128,7 +180,13 @@ export function createBonaparteInteractions({ securityHeaders, origin, record = 
         reply(response, headers, 400, demoPage({ invalid: true }));
         return true;
       }
-      await record({ event: "bonaparte_demo_request", name, email, company: company || null });
+      const interactionId = randomUUID();
+      const receivedAt = new Date().toISOString();
+      const test = email === TEST_DEMO_EMAIL;
+      await record({
+        event: "bonaparte_demo_request", interaction_id: interactionId, name, email, company: company || null, test,
+      });
+      await notifySlack({ webhookUrl: slackWebhookUrl, send: sendSlack, record, interactionId, receivedAt, test });
       response.writeHead(303, { ...headers, "Cache-Control": "no-store", Location: "/demo/received" });
       response.end();
     } catch (error) {

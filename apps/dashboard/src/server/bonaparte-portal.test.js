@@ -5,11 +5,12 @@ import { createBonaparteInteractions } from "./bonaparte-interactions.js";
 
 const origin = "https://bonaparte.e3g.ai";
 const securityHeaders = { "Content-Security-Policy": "form-action 'none';" };
+const exampleWebhook = "https://hooks.slack.com/services/T00000000/B00000000/example-placeholder";
 let server;
 
-async function start() {
+async function start({ slackWebhookUrl = "", sendSlack = vi.fn() } = {}) {
   const record = vi.fn();
-  const handle = createBonaparteInteractions({ origin, securityHeaders, record });
+  const handle = createBonaparteInteractions({ origin, securityHeaders, record, slackWebhookUrl, sendSlack });
   server = createServer(async (request, response) => {
     if (!await handle(request, new URL(request.url, origin), response)) {
       response.writeHead(404).end();
@@ -38,7 +39,49 @@ test("shows the demo form and records validated contact information before redir
   expect(response.status).toBe(303);
   expect(response.headers.get("location")).toBe("/demo/received");
   expect(record).toHaveBeenCalledExactlyOnceWith({
-    event: "bonaparte_demo_request", name: "Example Engineer", email: "engineer@example.invalid", company: "Example",
+    event: "bonaparte_demo_request", interaction_id: expect.any(String),
+    name: "Example Engineer", email: "engineer@example.invalid", company: "Example", test: false,
+  });
+});
+
+test("links one labeled Slack alert to the recorded test submission without sending contact details", async () => {
+  const sendSlack = vi.fn().mockResolvedValue(new Response("ok"));
+  const { base, record } = await start({ slackWebhookUrl: exampleWebhook, sendSlack });
+  const response = await fetch(base + "/demo", {
+    method: "POST",
+    redirect: "manual",
+    headers: { Origin: origin },
+    body: new URLSearchParams({
+      name: "Example Engineer", email: "bonaparte-demo-test@example.invalid", company: "Example Company",
+    }),
+  });
+  expect(response.status).toBe(303);
+  expect(sendSlack).toHaveBeenCalledTimes(1);
+  expect(record.mock.invocationCallOrder[0]).toBeLessThan(sendSlack.mock.invocationCallOrder[0]);
+  const [request] = record.mock.calls[0];
+  const [url, options] = sendSlack.mock.calls[0];
+  expect(url).toBe(exampleWebhook);
+  const message = JSON.parse(options.body);
+  expect(message.text).toContain("[TEST] Bonaparte demo request");
+  expect(decodeURIComponent(message.text)).toContain(`jsonPayload.interaction_id="${request.interaction_id}"`);
+  expect(message.text).not.toMatch(/Example Engineer|Example Company|@example.invalid/);
+  expect(record.mock.calls[1][0]).toMatchObject({
+    event: "bonaparte_demo_slack_delivery", interaction_id: request.interaction_id, status: "delivered", test: true,
+  });
+});
+
+test("preserves the demo receipt and records Slack delivery failure", async () => {
+  const sendSlack = vi.fn().mockRejectedValue(new Error("Unavailable"));
+  const { base, record } = await start({ slackWebhookUrl: exampleWebhook, sendSlack });
+  const response = await fetch(base + "/demo", {
+    method: "POST",
+    redirect: "manual",
+    headers: { Origin: origin },
+    body: new URLSearchParams({ name: "Example Engineer", email: "engineer@example.invalid" }),
+  });
+  expect(response.status).toBe(303);
+  expect(record.mock.calls[1][0]).toMatchObject({
+    event: "bonaparte_demo_slack_delivery", status: "request_failed", severity: "WARNING", test: false,
   });
 });
 
