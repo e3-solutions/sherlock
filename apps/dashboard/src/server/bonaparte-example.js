@@ -1,32 +1,28 @@
+import { exampleActivity, examplePeople } from '../../portal/assets/example-activity.js';
+
 const intervalMs = 600_000;
 const intervalsPerDay = 144;
 const roles = ['agent', 'subagent', 'unclassified'];
-const people = [
-  ['alex', 'Alex Morgan', 'Investigate flaky checkout tests'],
-  ['jamie', 'Jamie Chen', 'Isolate the checkout cart fixture'],
-  ['jordan', 'Jordan Lee', 'Review retries on the order API'],
-  ['sam', 'Sam Rivera', 'Verify checkout error states'],
-  ['taylor', 'Taylor Brooks', 'Check parallel CI worker logs'],
-];
+const activityByPerson = examplePeople.map((_, person) =>
+  new Map(exampleActivity.filter(record => record.person === person).map(record => [record.slot, record])),
+);
 
 const iso = (time) => new Date(time).toISOString();
 const currentEnd = () => Math.floor((Date.now() - 90_000) / intervalMs) * intervalMs;
 
 function createTimeline(end) {
   const start = end - intervalsPerDay * intervalMs;
-  const roster = people.map(([id, name], personIndex) => {
+  const roster = examplePeople.map(({ id, name }, personIndex) => {
     let activeSeconds = 0;
     let lastActivity = null;
     const total = [0, 0, 0];
     const buckets = Array.from({ length: intervalsPerDay }, (_, slot) => {
-      const time = (slot + personIndex * 7) % 144;
-      const active = (time >= 8 && time < 82 && time % 17 < 7) || time > 134 && time % 3 !== 0;
-      if (!active) return [0, 0, 0, 0];
-      const counts = [1, (slot + personIndex) % 3, Number(slot % 13 === 0)];
-      for (const [index, count] of counts.entries()) total[index] += count;
+      const record = activityByPerson[personIndex].get(slot);
+      if (!record) return [0, 0, 0, 0];
+      for (const [index, count] of record.counts.slice(0, roles.length).entries()) total[index] += count;
       activeSeconds += intervalMs / 1000;
       lastActivity = iso(start + slot * intervalMs + 120_000);
-      return [...counts, Number(slot % 3 === 0)];
+      return record.counts;
     });
     return { id, name, activeSeconds, lastActivity, total, buckets };
   });
@@ -47,14 +43,15 @@ function intervalEvidence(query) {
   if (end !== latestEnd && end !== latestEnd - intervalMs) return null;
   const timeline = createTimeline(end);
   const personId = query.get('personId');
-  const person = timeline.people.find(entry => entry.id === personId);
+  const personIndex = examplePeople.findIndex(entry => entry.id === personId);
   const start = query.get('start');
   const startMs = Date.parse(start);
   const slot = (startMs - Date.parse(timeline.start)) / intervalMs;
-  if (!person || !Number.isInteger(slot) || slot < 0 || slot >= intervalsPerDay) return null;
+  if (personIndex === -1 || !Number.isInteger(slot) || slot < 0 || slot >= intervalsPerDay) return null;
 
-  const counts = person.buckets[slot];
-  const subject = people.find(([id]) => id === personId)[2];
+  const record = activityByPerson[personIndex].get(slot);
+  if (!record) return { personId, start: iso(startMs), snapshot, work: [], prompts: [] };
+  const { counts, title } = record;
   const firstAt = iso(startMs + 30_000);
   const lastAt = iso(startMs + 120_000);
   const work = roles.flatMap((role, roleIndex) => Array.from({ length: counts[roleIndex] }, (_, index) => {
@@ -66,17 +63,17 @@ function intervalEvidence(query) {
       firstAt,
       lastAt,
       eventCount: 2,
-      summary: role === 'agent' ? subject : `Example ${role} session`,
+      summary: title,
       pullRequest: null,
     };
   }));
-  const prompts = counts[3] ? [{
-    id: `${work[0].id}-prompt`,
+  const prompts = Array.from({ length: record.prompts }, (_, index) => ({
+    id: `${work[0].id}-prompt-${index}`,
     sessionId: work[0].sessionId,
     at: firstAt,
-    content: subject + ' and record the result.',
+    content: index ? 'Record the outcome and any follow-up.' : title + '.',
     truncated: false,
-  }] : [];
+  }));
 
   return { personId, start: iso(startMs), snapshot, work, prompts };
 }

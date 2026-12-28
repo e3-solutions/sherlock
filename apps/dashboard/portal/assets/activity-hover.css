@@ -24,6 +24,7 @@ body:has(.flame-detail[role="dialog"]) > .activity-hover { display: none; }
 .activity-hover__person { display: block; margin-bottom: 10px; }
 .activity-hover__topline { display: flex; align-items: baseline; justify-content: space-between; gap: 6px 10px; flex-wrap: wrap; }
 .activity-hover__bucket { padding: 8px 0; border-block: 1px solid var(--flame-rule); margin-bottom: 10px; }
+.activity-hover__bucket [data-field="work"] { margin-top: 5px; }
 .activity-hover dl { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; width: max-content; max-width: 100%; margin-top: 5px; }
 .activity-hover dd { margin: 0; text-align: right; color: var(--flame-ink); }
 .activity-hover__headline > strong { font-size: 21px; line-height: 1; }
