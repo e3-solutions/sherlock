@@ -257,6 +257,8 @@ also attempts one Slack notification to the webhook's channel. The message
 links to the request's `interaction_id` in Cloud Logging and keeps contact
 details in the logs. Query `jsonPayload.event="bonaparte_demo_slack_delivery"`
 with that ID to check delivery. Slack failures leave the form receipt intact.
+The GCP deploy workflow pins the webhook secret to a numbered Secret Manager
+version. To rotate it, add the new version and update that pin.
 Use the reserved address `bonaparte-demo-test@example.invalid` for an
 authorized production smoke test so both records and the Slack message are
 labeled as a test.
